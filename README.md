@@ -104,7 +104,7 @@ Run the same command again any time to update to the newest version. The install
 - **Lyrics in perfect sync.** The instrumental is cut from the same recording the lyrics are timed to, so they line up by construction. You can fine-tune with `[` / `]`.
 - **Pick the recording.** The **Song** tab lists every version found. Choose another if the first has a long intro or is a live cut. A basic centre-channel vocal remover is there as an instant fallback.
 - **Time-synced lyrics** from [LRCLIB](https://lrclib.net), with a smooth word-by-word wipe, countdown dots before each verse, and support for word-timed ("enhanced") LRC.
-- **UltraStar song files (optional).** Sign in with a free [USDB](https://usdb.animux.de) account in **Audio setup** and songs that have an UltraStar file get syllable-timed lyrics and the exact note of every syllable. The file is lined up automatically with the recording being played (first against the LRCLIB timings, then against the melody heard in the separated vocals). Your login stays on your computer and is only sent to USDB.
+- **UltraStar song files (optional).** Sign in with a free [USDB](https://usdb.animux.de) account in **Audio setup** and songs that have an UltraStar file get syllable-timed lyrics and the exact note of every syllable. The file is lined up automatically with the recording being played (first against the LRCLIB timings, then against the melody heard in the separated vocals). Your login stays on your computer and is only sent to USDB; the password is kept in the system keychain (Windows Credential Manager, the macOS Keychain, or GNOME Keyring / KWallet on Linux).
 - **Phonetic lyrics.** Korean, Japanese kana, Chinese (pinyin), Russian/Ukrainian and Greek lyrics can be shown in Latin letters under each line, written the way they are sung.
 - **Ready before you sing.** While you're on the main page, songs in *Sung recently* that aren't separated yet are prepared in the background, one at a time, so they start instantly. All background work pauses while someone is singing, except in a [team battle](#-team-battle), where the next round's song is prepared on a light budget.
 - **Guide vocal.** Mix in the *isolated* original singer, with no instruments, while you learn a song.
@@ -225,7 +225,7 @@ mic → low-cut → gate → McLeod pitch detector (every 4 ms)
 
 ## 🛠 Build from source
 
-**Requirements:** [Rust](https://rustup.rs) (stable), Node.js 20+, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS. On Linux you also need `libasound2-dev` and `libclang-dev`.
+**Requirements:** [Rust](https://rustup.rs) (stable), Node.js 20+, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS. On Linux you also need `libasound2-dev`, `libclang-dev` and `libdbus-1-dev`.
 
 ```bash
 git clone https://github.com/osmanahmadxai/open-karaoke.git
@@ -280,6 +280,7 @@ src-tauri/src/
   youtube.rs            search & download through yt-dlp
   meta.rs               iTunes/Deezer search, LRCLIB lyrics
   usdb.rs               UltraStar song files from USDB
+  secrets.rs            passwords and session cookies in the system keychain
   tools.rs              first-run install of yt-dlp, Deno and the AI model (SHA-256 verified)
 docs/                   download page (GitHub Pages) and screenshots
 ```

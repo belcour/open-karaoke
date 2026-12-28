@@ -2,11 +2,14 @@
 //! with the exact note of every syllable, written by the UltraStar community.
 //!
 //! USDB needs a (free) account. The user's login is kept on this computer
-//! only (`usdb.json` in the app's data folder) and sent only to USDB. The
+//! only and sent only to USDB: the user name in `usdb.json` (app data
+//! folder), the password in the system keychain (see [`crate::secrets`];
+//! older versions kept it in `usdb.json`, it is moved on first use). The
 //! requests mirror the open-source USDB Syncer: log in with the site's login
 //! form, search with its song list form, read a song's text file from its
 //! "get txt" page.
 use crate::meta::{clean_title, primary_artist};
+use crate::secrets::{self, Secrets, Stored, Vault};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -15,11 +18,21 @@ const BASE: &str = "https://usdb.animux.de/index.php";
 const NOT_LOGGED_IN: &str = "You are not logged in";
 const LOGIN_INVALID: &str = "Login or Password invalid";
 
-#[derive(Serialize, Deserialize, Clone)]
 struct Account {
     user: String,
     pass: String,
 }
+
+/// `usdb.json`. `pass` is only read, from files of older versions.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    user: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pass: Option<String>,
+}
+
+/// The password's name in the keychain.
+const SECRET: &str = "usdb";
 
 /// A song found on USDB, with its UltraStar text file.
 #[derive(Serialize, Deserialize, Clone)]
@@ -56,17 +69,46 @@ fn account_file(data: &Path) -> PathBuf {
     data.join("usdb.json")
 }
 
-fn load(data: &Path) -> Option<Account> {
+fn saved(data: &Path) -> Option<Saved> {
     serde_json::from_slice(&std::fs::read(account_file(data)).ok()?).ok()
 }
 
-/// The USDB user name, if an account is set up.
+fn save(data: &Path, user: &str) -> Result<(), String> {
+    std::fs::create_dir_all(data).map_err(|e| e.to_string())?;
+    let file = Saved { user: user.to_string(), pass: None };
+    std::fs::write(account_file(data), serde_json::to_vec(&file).unwrap()).map_err(|e| e.to_string())
+}
+
+/// The account with its password. Blocks on the keychain.
+fn load(data: &Path, secrets: &Secrets<impl Vault>) -> Option<Account> {
+    let file = saved(data)?;
+    let pass = match file.pass.filter(|p| !p.is_empty()) {
+        // Saved by an older version, in the file: move it to the keychain.
+        Some(pass) => {
+            if secrets.set(SECRET, &pass).is_ok() {
+                let _ = save(data, &file.user);
+            }
+            pass
+        }
+        None => secrets.get(SECRET)?,
+    };
+    Some(Account { user: file.user, pass })
+}
+
+/// `load` off the async runtime (the keychain may block).
+async fn load_async(data: &Path) -> Option<Account> {
+    let data = data.to_path_buf();
+    tokio::task::spawn_blocking(move || load(&data, secrets::app())).await.ok().flatten()
+}
+
+/// The USDB user name, if an account is set up (without the keychain).
 pub fn account(data: &Path) -> Option<String> {
-    load(data).map(|a| a.user)
+    saved(data).map(|a| a.user)
 }
 
 pub fn forget(data: &Path) {
     let _ = std::fs::remove_file(account_file(data));
+    secrets::app().delete(SECRET);
     *COOKIE.lock().unwrap() = None;
 }
 
@@ -166,8 +208,9 @@ async fn login(acc: &Account) -> Result<String, String> {
     Ok(cookies.join("; "))
 }
 
-/// Check the account, and remember it if it works.
-pub async fn sign_in(data: &Path, user: &str, pass: &str) -> Result<String, String> {
+/// Check the account, and remember it if it works. Returns the user name
+/// and where the password was saved.
+pub async fn sign_in(data: &Path, user: &str, pass: &str) -> Result<(String, Stored), String> {
     let acc = Account { user: user.trim().to_string(), pass: pass.to_string() };
     if acc.user.is_empty() || acc.pass.is_empty() {
         return Err("Enter your USDB user name and password.".into());
@@ -179,9 +222,10 @@ pub async fn sign_in(data: &Path, user: &str, pass: &str) -> Result<String, Stri
         return Err("USDB refused the login.".into());
     }
     *COOKIE.lock().unwrap() = Some(cookie);
-    std::fs::create_dir_all(data).map_err(|e| e.to_string())?;
-    std::fs::write(account_file(data), serde_json::to_vec(&acc).unwrap()).map_err(|e| e.to_string())?;
-    Ok(acc.user)
+    let pass = acc.pass.clone();
+    let stored = tokio::task::spawn_blocking(move || secrets::app().set(SECRET, &pass)).await.map_err(|e| e.to_string())??;
+    save(data, &acc.user)?;
+    Ok((acc.user, stored))
 }
 
 async fn fetch(cookie: &str, query: &str, body: String) -> Result<String, String> {
@@ -201,7 +245,7 @@ async fn fetch(cookie: &str, query: &str, body: String) -> Result<String, String
 
 /// A USDB page, logging in (again) when the session is missing or expired.
 async fn page(data: &Path, query: &str, body: String) -> Result<String, String> {
-    let acc = load(data).ok_or("No USDB account set up.")?;
+    let acc = load_async(data).await.ok_or("No USDB account set up.")?;
     let cached = COOKIE.lock().unwrap().clone();
     if let Some(cookie) = cached {
         let p = fetch(&cookie, query, body.clone()).await?;
@@ -361,5 +405,34 @@ mod tests {
         assert!(score(&hit, "Joe Dassin", "Les Champs-Élysées") >= 6);
         assert_eq!(score(&hit, "Someone Else", "Les Champs-Élysées"), 0);
         assert_eq!(unescape("Rock &amp; Roll &#039;n&#x27;"), "Rock & Roll 'n'");
+    }
+
+    #[test]
+    fn moves_an_old_password_out_of_the_file() {
+        use crate::secrets::{test_vault::Memory, Secrets};
+        let dir = std::env::temp_dir().join(format!("ok-usdb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(account_file(&dir), r#"{"user":"singer","pass":"p@ss"}"#).unwrap();
+        let secrets = Secrets::with_vault(Memory::default(), &dir);
+
+        let acc = load(&dir, &secrets).expect("account");
+        assert_eq!((acc.user.as_str(), acc.pass.as_str()), ("singer", "p@ss"));
+        let file = std::fs::read_to_string(account_file(&dir)).unwrap();
+        assert!(!file.contains("p@ss"), "password gone from usdb.json: {file}");
+        assert_eq!(account(&dir).as_deref(), Some("singer"));
+        // Read back from the keychain from now on.
+        assert_eq!(load(&dir, &secrets).map(|a| a.pass).as_deref(), Some("p@ss"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_account_without_its_password() {
+        use crate::secrets::{test_vault::Memory, Secrets};
+        let dir = std::env::temp_dir().join(format!("ok-usdb-nopass-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(account_file(&dir), r#"{"user":"singer"}"#).unwrap();
+        assert!(load(&dir, &Secrets::with_vault(Memory::default(), &dir)).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

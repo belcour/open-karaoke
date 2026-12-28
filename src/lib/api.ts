@@ -98,6 +98,21 @@ export interface AudioStatus {
   latencyMs: number;
 }
 
+/** Where a password was saved: the system keychain, or a file in the app's data folder (no keychain here). */
+export type Stored = "keychain" | "file";
+
+export interface SignedIn {
+  user: string;
+  stored: Stored;
+}
+
+/** Where passwords are kept on this computer. They never come back to the UI. */
+export interface SecretsInfo {
+  keychain: boolean;
+  /** "Windows Credential Manager", "the macOS Keychain" or "your system keyring". */
+  name: string;
+}
+
 /** Where AI separation runs. */
 export type Accel = "auto" | "gpu" | "cpu";
 
@@ -181,7 +196,8 @@ export const api = {
   getLyrics: (m: SongMeta) =>
     invoke<Lyrics>("get_lyrics", { artist: m.artist, title: m.title, album: m.album, duration: m.duration }),
   usdbAccount: () => invoke<string | null>("usdb_account"),
-  usdbSignIn: (user: string, pass: string) => invoke<string>("usdb_sign_in", { user, pass }),
+  usdbSignIn: (user: string, pass: string) => invoke<SignedIn>("usdb_sign_in", { user, pass }),
+  secretsInfo: () => invoke<SecretsInfo>("secrets_info"),
   usdbSignOut: () => invoke<void>("usdb_sign_out"),
   usdbFind: (m: SongMeta, refresh = false) => invoke<UsdbSong | null>("usdb_find", { artist: m.artist, title: m.title, refresh }),
   ytSearch: (query: string, limit = 10) => invoke<Video[]>("yt_search", { query, limit }),

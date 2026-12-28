@@ -34,6 +34,20 @@ hound = "3"
 signalsmith-stretch = "0.1"
 sha2 = "0.10"
 
+# Passwords and session cookies in the system keychain (see secrets.rs).
+[target.'cfg(windows)'.dependencies.keyring]
+version = "3.6"
+features = ["windows-native"]
+
+[target.'cfg(target_os = "macos")'.dependencies.keyring]
+version = "3.6"
+features = ["apple-native"]
+
+# Linux: the Secret Service (GNOME Keyring, KWallet) over D-Bus.
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies.keyring]
+version = "3.6"
+features = ["sync-secret-service", "crypto-rust"]
+
 [profile.dev]
 # DSP code is far too slow unoptimised; keep debug builds usable for singing.
 opt-level = 2

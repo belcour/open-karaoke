@@ -1,5 +1,6 @@
 pub mod audio;
 mod meta;
+mod secrets;
 mod tools;
 mod usdb;
 mod youtube;
@@ -335,9 +336,41 @@ fn usdb_account(state: State<'_, AppState>) -> Option<String> {
     usdb::account(&state.dirs.data)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SignedIn {
+    user: String,
+    /// Where the password was saved.
+    stored: secrets::Stored,
+}
+
 #[tauri::command]
-async fn usdb_sign_in(state: State<'_, AppState>, user: String, pass: String) -> Res<String> {
-    usdb::sign_in(&state.dirs.data, &user, &pass).await
+async fn usdb_sign_in(state: State<'_, AppState>, user: String, pass: String) -> Res<SignedIn> {
+    let (user, stored) = usdb::sign_in(&state.dirs.data, &user, &pass).await?;
+    Ok(SignedIn { user, stored })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SecretsInfo {
+    /// Secrets go to the system keychain (else to a file in the app's data folder).
+    keychain: bool,
+    /// What the user knows the keychain as.
+    name: &'static str,
+}
+
+/// Where passwords are kept on this computer.
+#[tauri::command]
+async fn secrets_info() -> Res<SecretsInfo> {
+    let keychain = blocking(|| secrets::app().keychain_works()).await?;
+    let name = if cfg!(windows) {
+        "Windows Credential Manager"
+    } else if cfg!(target_os = "macos") {
+        "the macOS Keychain"
+    } else {
+        "your system keyring"
+    };
+    Ok(SecretsInfo { keychain, name })
 }
 
 #[tauri::command]
@@ -1223,6 +1256,7 @@ pub fn run() {
             std::fs::create_dir_all(&dirs.tools)?;
             std::fs::create_dir_all(&dirs.cache)?;
             std::fs::create_dir_all(&dirs.stems)?;
+            secrets::init(&data);
 
             let engine = Engine::new();
             let generation = Arc::new(AtomicU32::new(0));
@@ -1260,6 +1294,7 @@ pub fn run() {
             usdb_account,
             usdb_sign_in,
             usdb_sign_out,
+            secrets_info,
             usdb_find,
             yt_search,
             yt_download,

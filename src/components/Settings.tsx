@@ -1,6 +1,6 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useState, type ReactNode } from "react";
-import { api, errorText, type Accel, type DeviceList, type MicRef, type PlayerMic, type SeparationInfo } from "../lib/api";
+import { api, errorText, type Accel, type DeviceList, type MicRef, type PlayerMic, type SecretsInfo, type SeparationInfo } from "../lib/api";
 import { syncAllParams, useStore, type AudioPrefs } from "../lib/store";
 import { Select } from "./Controls";
 
@@ -235,19 +235,22 @@ function UsdbAccount() {
   const [pass, setPass] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [vault, setVault] = useState<SecretsInfo | null>(null);
 
   useEffect(() => {
     api.usdbAccount().then(setAccount).catch(() => setAccount(null));
+    api.secretsInfo().then(setVault).catch(() => setVault(null));
   }, []);
 
   const signIn = async () => {
     setBusy(true);
     setError(null);
     try {
-      const name = await api.usdbSignIn(user, pass);
+      const { user: name, stored } = await api.usdbSignIn(user, pass);
       setAccount(name);
       setPass("");
       toast("Signed in to USDB. Songs you open now use UltraStar files when one exists.", "success");
+      if (stored === "file") setVault((v) => (v ? { ...v, keychain: false } : v));
     } catch (e) {
       setError(errorText(e));
     }
@@ -294,7 +297,12 @@ function UsdbAccount() {
         <button className="link" onClick={() => void openUrl("https://usdb.animux.de")}>
           usdb.animux.de
         </button>
-        . Your login stays on this computer and is only sent to USDB. Song files are written by fans, so check the rules for your country.
+        . Your login stays on this computer and is only sent to USDB.{" "}
+        {vault &&
+          (vault.keychain
+            ? `The password is kept in ${vault.name}.`
+            : "No system keychain was found, so the password is kept in a file in the app's data folder that only your account can read.")}{" "}
+        Song files are written by fans, so check the rules for your country.
       </p>
     </>
   );
