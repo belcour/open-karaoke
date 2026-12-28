@@ -98,6 +98,31 @@ export interface AudioStatus {
   latencyMs: number;
 }
 
+/** Where AI separation runs. */
+export type Accel = "auto" | "gpu" | "cpu";
+
+/** The one-time GPU test of the separation model on this computer. */
+export interface GpuCheck {
+  model: string;
+  backend: string;
+  /** The GPU ran the model and matched the CPU's result. */
+  ok: boolean;
+  /** Milliseconds per model chunk (about 6 s of audio). */
+  gpuMs: number | null;
+  cpuMs: number | null;
+  error: string | null;
+}
+
+export interface SeparationInfo {
+  available: boolean;
+  accel: Accel;
+  /** "DirectML", "CoreML", or null without GPU support. */
+  gpuBackend: string | null;
+  check: GpuCheck | null;
+  /** Whether the loaded model runs on the GPU (null: not loaded right now). */
+  onGpu: boolean | null;
+}
+
 /** An UltraStar song file from USDB. */
 export interface UsdbSong {
   id: number;
@@ -178,6 +203,9 @@ export const api = {
   audioOpen: (input: string | null, output: string | null, buffer: number | null, players: [MicRef | null, MicRef | null]) =>
     invoke<AudioStatus>("audio_open", { input, output, buffer, players }),
   audioStatus: () => invoke<AudioStatus>("audio_status"),
+  separationInfo: () => invoke<SeparationInfo>("separation_info"),
+  separationSetAccel: (accel: Accel) => invoke<void>("separation_set_accel", { accel }),
+  separationCheck: () => invoke<GpuCheck>("separation_check"),
   recordStart: (name: string) => invoke<string>("record_start", { name }),
   recordStop: () => invoke<string | null>("record_stop"),
   labRecord: () => invoke<void>("lab_record"),

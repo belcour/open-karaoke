@@ -6,9 +6,9 @@ mod youtube;
 
 use audio::analysis::{self, KeyEstimate};
 use audio::engine::{self, AudioStatus, Buf, DeviceChoice, DeviceList, Engine, MicRef, Track};
-use audio::separate::{Growing, GrowingWriter, Separator, MODEL, MODEL_RATE};
+use audio::separate::{Accel, GpuCheck, Growing, GrowingWriter, Separator, MODEL, MODEL_RATE};
 use ringbuf::traits::Consumer;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -52,8 +52,11 @@ struct AppState {
     song: Mutex<Song>,
     /// Bumped whenever the loaded audio changes; stale background work is dropped.
     generation: Arc<AtomicU32>,
-    /// The AI model, loaded once and reused for every song.
-    separator: Arc<Mutex<Option<Separator>>>,
+    /// The AI model, loaded once and reused for every song (with the
+    /// setting it was loaded for).
+    separator: Arc<Mutex<Option<(Accel, Separator)>>>,
+    /// Where separation runs: auto, GPU or CPU (saved in `separation.json`).
+    accel: Mutex<Accel>,
     /// The separation feeding the loaded song. Only one separation runs at a
     /// time, so two copies of the model never compete for memory or CPU.
     worker: Mutex<Option<Worker>>,
@@ -285,7 +288,27 @@ fn tools_status(state: State<'_, AppState>) -> tools::ToolStatus {
 
 #[tauri::command]
 async fn tools_install(app: AppHandle, state: State<'_, AppState>) -> Res<tools::ToolStatus> {
-    tools::install(&app, &state.dirs.tools).await
+    let status = tools::install(&app, &state.dirs.tools).await?;
+    // The model is here now: test the GPU before the first song needs it.
+    spawn_gpu_check(&state.dirs, *state.accel.lock().unwrap());
+    Ok(status)
+}
+
+/// Run the one-time GPU check in the background if it hasn't run for this
+/// model yet, so Auto mode doesn't make the first song wait for it.
+fn spawn_gpu_check(dirs: &Dirs, accel: Accel) {
+    if !audio::separate::AVAILABLE || audio::separate::GPU_BACKEND.is_none() || accel != Accel::Auto {
+        return;
+    }
+    let model = tools::model_path(&dirs.tools);
+    let checks = dirs.data.join(GPU_CHECKS);
+    let done = audio::separate::load_checks(&checks).iter().any(|c| c.model == MODEL.file && Some(c.backend.as_str()) == audio::separate::GPU_BACKEND);
+    if !model.is_file() || done {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("gpu-check".into()).spawn(move || {
+        let _ = audio::separate::gpu_check(&model, MODEL.config, &checks, false);
+    });
 }
 
 // ------------------------------------------------------------- catalogue --
@@ -532,6 +555,70 @@ fn background_pause(state: State<'_, AppState>, paused: bool) {
     state.bg_paused.store(paused, Relaxed);
 }
 
+/// Saved GPU checks (see `separate::GpuCheck`), in the app data folder.
+const GPU_CHECKS: &str = "gpu-check.json";
+/// The separation setting (auto / GPU / CPU), in the app data folder.
+const SEPARATION_SETTINGS: &str = "separation.json";
+
+#[derive(Serialize, Deserialize, Default)]
+struct SeparationSettings {
+    #[serde(default)]
+    accel: Accel,
+}
+
+fn load_accel(data: &Path) -> Accel {
+    std::fs::read(data.join(SEPARATION_SETTINGS))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<SeparationSettings>(&b).ok())
+        .map(|s| s.accel)
+        .unwrap_or_default()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SeparationInfo {
+    /// AI separation runs on this computer at all.
+    available: bool,
+    accel: Accel,
+    /// "DirectML", "CoreML", or None when there is no GPU backend.
+    gpu_backend: Option<&'static str>,
+    /// The saved GPU check of the current model, if it ran.
+    check: Option<GpuCheck>,
+    /// Whether the loaded model runs on the GPU (None: not loaded right now).
+    on_gpu: Option<bool>,
+}
+
+#[tauri::command]
+fn separation_info(state: State<'_, AppState>) -> SeparationInfo {
+    let backend = audio::separate::GPU_BACKEND;
+    let check = audio::separate::load_checks(&state.dirs.data.join(GPU_CHECKS))
+        .into_iter()
+        .find(|c| c.model == MODEL.file && Some(c.backend.as_str()) == backend);
+    let on_gpu = state.separator.try_lock().ok().and_then(|s| s.as_ref().map(|(_, sep)| sep.on_gpu()));
+    SeparationInfo { available: audio::separate::AVAILABLE, accel: *state.accel.lock().unwrap(), gpu_backend: backend, check, on_gpu }
+}
+
+/// Change where separation runs; the model is reloaded for the next song.
+#[tauri::command]
+fn separation_set_accel(state: State<'_, AppState>, accel: Accel) -> Res<()> {
+    *state.accel.lock().unwrap() = accel;
+    let json = serde_json::to_vec_pretty(&SeparationSettings { accel }).map_err(|e| e.to_string())?;
+    std::fs::write(state.dirs.data.join(SEPARATION_SETTINGS), json).map_err(|e| e.to_string())
+}
+
+/// Test the GPU again (e.g. after a driver update): same result, how fast.
+#[tauri::command]
+async fn separation_check(app: AppHandle, state: State<'_, AppState>) -> Res<GpuCheck> {
+    if Worker::running(&state.worker) || Worker::running(&state.background) {
+        return Err("A song is being separated right now. Try again once it is done.".into());
+    }
+    let model = tools::ensure_model(&app, &state.dirs.tools).await?;
+    // The check loads the model twice: free the cached copy first.
+    *state.separator.lock().unwrap() = None;
+    let checks = state.dirs.data.join(GPU_CHECKS);
+    blocking(move || audio::separate::gpu_check(&model, MODEL.config, &checks, true)).await?
+}
+
 /// Buffers a separation streams into while its song is playing.
 struct Live {
     inst_w: GrowingWriter,
@@ -543,7 +630,7 @@ struct Live {
 struct SeparationJob {
     app: AppHandle,
     job: u32,
-    separator: Arc<Mutex<Option<Separator>>>,
+    separator: Arc<Mutex<Option<(Accel, Separator)>>>,
     model: PathBuf,
     /// Interleaved stereo at [`MODEL_RATE`].
     mix: Vec<f32>,
@@ -601,14 +688,21 @@ impl SeparationJob {
     fn separate(self) -> Res<()> {
         let Self { app, job, separator, model, mix, sr, gen, mut live, inst_wav, vox_wav, ctl, .. } = self;
         let state = app.state::<AppState>();
+        let accel = *state.accel.lock().unwrap();
         let cached = separator.lock().unwrap().take();
         let mut sep = match cached {
-            Some(sep) => sep,
-            None => Separator::load(&model, MODEL.config)?,
+            // Loaded for another setting (changed in Audio setup): reload.
+            Some((made, sep)) if made == accel => sep,
+            stale => {
+                // Free the old model's memory before loading the new one.
+                drop(stale);
+                let checks = state.dirs.data.join(GPU_CHECKS);
+                Separator::load(&model, MODEL.config, accel, &checks)?
+            }
         };
         let result = Self::stream(&app, &state, &mut sep, &ctl, job, gen, &mix, sr, live.as_mut());
         // Keep the model loaded for the next song, whatever happened.
-        *separator.lock().unwrap() = Some(sep);
+        *separator.lock().unwrap() = Some((accel, sep));
         let (inst_all, vox_all) = result?;
         if let Some(l) = live {
             l.inst_w.finish();
@@ -1099,12 +1193,14 @@ pub fn run() {
                 tools::maybe_update_ytdlp(&tools_dir).await;
             });
 
+            spawn_gpu_check(&dirs, load_accel(&data));
             app.manage(AppState {
                 engine,
                 dirs,
                 song: Mutex::new(Song::default()),
                 generation,
                 separator: Arc::new(Mutex::new(None)),
+                accel: Mutex::new(load_accel(&data)),
                 worker: Mutex::new(None),
                 background: Mutex::new(None),
                 bg_paused: AtomicBool::new(false),
@@ -1129,6 +1225,9 @@ pub fn run() {
             stems_cached,
             stems_prepare,
             background_pause,
+            separation_info,
+            separation_set_accel,
+            separation_check,
             reference_notes,
             song_vocal_removal,
             song_transform,

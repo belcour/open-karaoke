@@ -1,6 +1,6 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useState, type ReactNode } from "react";
-import { api, errorText, type DeviceList, type MicRef, type PlayerMic } from "../lib/api";
+import { api, errorText, type Accel, type DeviceList, type MicRef, type PlayerMic, type SeparationInfo } from "../lib/api";
 import { syncAllParams, useStore, type AudioPrefs } from "../lib/store";
 import { Select } from "./Controls";
 
@@ -156,6 +156,77 @@ function TeamMics({ devices, apply }: { devices: DeviceList | null; apply: (p: P
   );
 }
 
+/** Where AI separation runs: GPU or CPU, with the result of the GPU test. */
+function AiSeparation() {
+  const toast = useStore((s) => s.toast);
+  const [info, setInfo] = useState<SeparationInfo | null>(null);
+  const [testing, setTesting] = useState(false);
+
+  const refresh = () => api.separationInfo().then(setInfo).catch(() => setInfo(null));
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  if (!info) return null;
+  if (!info.available) return <p className="help">AI separation isn't available on this computer; songs use the basic vocal remover.</p>;
+  const backend = info.gpuBackend;
+  if (!backend) return <p className="help">Runs on the CPU: there is no GPU support for this system yet.</p>;
+
+  const check = info.check;
+  const faster = check?.ok && check.gpuMs && check.cpuMs ? check.cpuMs / check.gpuMs : null;
+  const autoGpu = faster !== null && faster > 1.25;
+  const options: { label: string; value: Accel }[] = [
+    { label: "Automatic: the GPU when it is faster", value: "auto" },
+    { label: `GPU (${backend})`, value: "gpu" },
+    { label: "CPU", value: "cpu" },
+  ];
+
+  const test = async () => {
+    setTesting(true);
+    try {
+      const c = await api.separationCheck();
+      toast(c.ok ? "GPU tested: it gives the same result as the CPU." : `The GPU test failed: ${c.error ?? "unknown error"}.`, c.ok ? "success" : "error");
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+    setTesting(false);
+    void refresh();
+  };
+
+  return (
+    <>
+      <label>Runs on</label>
+      <Select
+        value={info.accel}
+        options={options}
+        onChange={async (v) => {
+          await api.separationSetAccel(v).catch((e) => toast(errorText(e), "error"));
+          void refresh();
+        }}
+      />
+      <p className="help">
+        {!check
+          ? "The GPU is tested once, automatically, before it is first used (about 20 seconds)."
+          : check.ok && faster !== null
+            ? `GPU test: ${faster >= 10 ? Math.round(faster) : faster.toFixed(1)}× faster than the CPU, same result.${autoGpu ? "" : " Automatic uses the CPU: the GPU isn't clearly faster here."}`
+            : `GPU test failed${check.error ? `: ${check.error}` : ""}. Automatic uses the CPU.`}
+        {info.onGpu !== null && (
+          <>
+            {" "}
+            In use now: <b>{info.onGpu ? "GPU" : "CPU"}</b>.
+          </>
+        )}{" "}
+        A new setting applies from the next song.
+      </p>
+      <div className="row" style={{ marginTop: 8 }}>
+        <button className="btn small" disabled={testing} onClick={() => void test()}>
+          {testing ? "Testing… (about 20 s)" : "Test the GPU again"}
+        </button>
+      </div>
+    </>
+  );
+}
+
 /** USDB account: UltraStar files give syllable-timed lyrics and exact notes. */
 function UsdbAccount() {
   const toast = useStore((s) => s.toast);
@@ -277,6 +348,10 @@ export function Settings() {
           <label>Buffer size</label>
           <Select value={prefs.buffer ?? 256} options={BUFFERS} onChange={(v) => apply({ buffer: v })} />
           <p className="help">Smaller buffers reduce the delay between singing and hearing yourself. Raise it if you hear crackles.</p>
+        </Section>
+
+        <Section title="AI separation" hint="Pulls the vocals out of each song. A GPU does it several times faster and leaves the CPU free for your voice.">
+          <AiSeparation />
         </Section>
 
         {audio && (

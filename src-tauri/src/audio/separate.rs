@@ -6,6 +6,11 @@
 //! chunks; each chunk's edges are discarded (`trim`) so seams are inaudible,
 //! and finished segments are handed to the caller in order, which lets
 //! playback start long before the whole song is done.
+//!
+//! The model runs on the GPU where ONNX Runtime has a backend for it
+//! (DirectML on Windows, CoreML on Apple Silicon), on the CPU otherwise. In
+//! Auto mode the GPU is tested once per model and computer: it must give the
+//! CPU's result, clearly faster. Any GPU error falls back to the CPU.
 
 #[cfg(has_ort)]
 use ort::session::builder::GraphOptimizationLevel;
@@ -15,7 +20,8 @@ use ort::session::Session;
 use ort::value::Tensor;
 use realfft::num_complex::Complex32;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
-use std::path::Path;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Whether this build can run the AI model (false on Intel Macs).
@@ -23,6 +29,64 @@ pub const AVAILABLE: bool = cfg!(has_ort);
 
 /// The model works on 44.1 kHz stereo.
 pub const MODEL_RATE: u32 = 44_100;
+
+/// Where the separation model runs (the user's choice).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Accel {
+    /// The GPU when it is checked to give the same result faster, else the CPU.
+    #[default]
+    Auto,
+    Gpu,
+    Cpu,
+}
+
+/// The GPU backend of this build, if it has one: DirectML (any DirectX 12
+/// GPU) on Windows, CoreML (GPU and Neural Engine) on Apple Silicon.
+pub const GPU_BACKEND: Option<&str> = if !AVAILABLE {
+    None
+} else if cfg!(windows) {
+    Some("DirectML")
+} else if cfg!(target_os = "macos") {
+    Some("CoreML")
+} else {
+    None
+};
+
+/// Outcome of the one-time GPU check for a model on this computer.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuCheck {
+    pub model: String,
+    pub backend: String,
+    /// The GPU ran the model and matched the CPU's result.
+    pub ok: bool,
+    /// Milliseconds per model chunk (6 s of audio) on each.
+    pub gpu_ms: Option<f32>,
+    pub cpu_ms: Option<f32>,
+    pub error: Option<String>,
+}
+
+impl GpuCheck {
+    /// Auto mode uses the GPU only when it is clearly faster.
+    pub fn use_gpu(&self) -> bool {
+        self.ok && matches!((self.gpu_ms, self.cpu_ms), (Some(g), Some(c)) if g < c * 0.8)
+    }
+}
+
+/// Saved GPU checks, so the test runs once per model and computer.
+pub fn load_checks(file: &Path) -> Vec<GpuCheck> {
+    std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn save_check(file: &Path, check: &GpuCheck) {
+    let mut all = load_checks(file);
+    all.retain(|c| !(c.model == check.model && c.backend == check.backend));
+    all.push(check.clone());
+    if let Ok(json) = serde_json::to_vec_pretty(&all) {
+        let _ = std::fs::write(file, json);
+    }
+}
 
 /// Hyper-parameters of UVR-MDX-NET-Inst_HQ_3 (from UVR's model table).
 #[derive(Clone, Copy, Debug)]
@@ -167,29 +231,80 @@ impl Stft {
 pub struct Separator {
     session: Session,
     /// Must outlive the session.
-    _env: ort::environment::Environment,
+    env: ort::environment::Environment,
     cfg: MdxConfig,
     stft: Stft,
+    model: PathBuf,
+    /// The session runs on the GPU backend ([`GPU_BACKEND`]).
+    gpu: bool,
+}
+
+/// ONNX Runtime allows a single environment per process: every model
+/// (and the GPU check) shares this one.
+#[cfg(has_ort)]
+fn environment() -> Result<ort::environment::Environment, String> {
+    static ENV: std::sync::Mutex<Option<ort::environment::Environment>> = std::sync::Mutex::new(None);
+    let mut env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    if env.is_none() {
+        *env = Some(ort::init().with_name("open-karaoke").build().map_err(|e| format!("Could not start ONNX Runtime: {e}"))?);
+    }
+    Ok(env.clone().expect("set above"))
 }
 
 #[cfg(has_ort)]
-impl Separator {
-    pub fn load(model: &Path, spec: MdxConfig) -> Result<Self, String> {
-        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-        let env = ort::init()
-            .with_name("open-karaoke")
+fn cpu_threads() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
+}
+
+/// The GPU execution provider of this platform (see [`GPU_BACKEND`]).
+#[cfg(has_ort)]
+fn gpu_provider() -> Option<ort::ep::ExecutionProviderDispatch> {
+    #[cfg(windows)]
+    return Some(
+        ort::ep::DirectML::default()
+            // The discrete GPU on laptops that have two.
+            .with_performance_preference(ort::ep::directml::PerformancePreference::HighPerformance)
             .build()
-            .map_err(|e| format!("Could not start ONNX Runtime: {e}"))?;
-        let fail = |e: &dyn std::fmt::Display| format!("Could not load the vocal separation model: {e}");
-        let session = Session::builder(&env)
+            .error_on_failure(),
+    );
+    #[cfg(target_os = "macos")]
+    return Some(
+        ort::ep::CoreML::default()
+            .with_model_format(ort::ep::coreml::ModelFormat::MLProgram)
+            .with_compute_units(ort::ep::coreml::ComputeUnits::All)
+            .with_static_input_shapes(true)
+            .build()
+            .error_on_failure(),
+    );
+    #[allow(unreachable_code)]
+    None
+}
+
+#[cfg(has_ort)]
+fn build_session(env: &ort::environment::Environment, model: &Path, gpu: bool) -> Result<Session, String> {
+    let fail = |e: &dyn std::fmt::Display| format!("Could not load the vocal separation model: {e}");
+    let mut b = Session::builder(env)
+        .map_err(|e| fail(&e))?
+        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .map_err(|e| fail(&e))?
+        // Keep peak memory low enough for 8 GB machines: the default arena
+        // and pre-planned memory patterns hold gigabytes for this model.
+        // (DirectML also requires memory patterns off.)
+        .with_memory_pattern(false)
+        .map_err(|e| fail(&e))?;
+    if gpu {
+        let ep = gpu_provider().ok_or("This computer has no supported GPU backend")?;
+        b = b
+            .with_parallel_execution(false)
             .map_err(|e| fail(&e))?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
+            // The GPU does the work: a couple of CPU threads are plenty.
+            .with_intra_threads(2)
             .map_err(|e| fail(&e))?
-            .with_intra_threads(threads)
-            .map_err(|e| fail(&e))?
-            // Keep peak memory low enough for 8 GB machines: the default arena
-            // and pre-planned memory patterns hold gigabytes for this model.
-            .with_memory_pattern(false)
+            .with_execution_providers([ep])
+            .map_err(|e| fail(&e))?;
+    } else {
+        b = b
+            .with_intra_threads(cpu_threads())
             .map_err(|e| fail(&e))?
             .with_allocator(
                 ort::memory::MemoryInfo::new(
@@ -200,19 +315,150 @@ impl Separator {
                 )
                 .map_err(|e| fail(&e))?,
             )
-            .map_err(|e| fail(&e))?
-            .commit_from_file(model)
             .map_err(|e| fail(&e))?;
-        let mut cfg = spec;
-        // Trust the model's own declared shape over the defaults.
-        if let Some(shape) = session.inputs().first().and_then(|i| i.dtype().tensor_shape()) {
-            if shape.len() == 4 && shape[2] > 0 && shape[3] > 0 {
-                cfg.dim_f = shape[2] as usize;
-                cfg.dim_t = shape[3] as usize;
+    }
+    b.commit_from_file(model).map_err(|e| fail(&e))
+}
+
+/// One model chunk through `session`.
+#[cfg(has_ort)]
+fn run_chunk(session: &mut Session, cfg: MdxConfig, input: &[f32]) -> Result<Vec<f32>, String> {
+    let tensor = Tensor::from_array(([1usize, 4, cfg.dim_f, cfg.dim_t], input.to_vec())).map_err(|e| e.to_string())?;
+    let outputs = session.run(ort::inputs![tensor]).map_err(|e| format!("Separation failed: {e}"))?;
+    let (_, out) = outputs[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+    if out.len() < 4 * cfg.dim_f * cfg.dim_t {
+        return Err("The separation model returned an unexpected shape".into());
+    }
+    Ok(out.to_vec())
+}
+
+/// The model's input shape, trusted over the defaults.
+#[cfg(has_ort)]
+fn model_config(session: &Session, spec: MdxConfig) -> MdxConfig {
+    let mut cfg = spec;
+    if let Some(shape) = session.inputs().first().and_then(|i| i.dtype().tensor_shape()) {
+        if shape.len() == 4 && shape[2] > 0 && shape[3] > 0 {
+            cfg.dim_f = shape[2] as usize;
+            cfg.dim_t = shape[3] as usize;
+        }
+    }
+    cfg
+}
+
+/// A realistic model input: the spectrogram of a few seconds of harmonics
+/// and noise, so the GPU check exercises the model like a song would.
+#[cfg(has_ort)]
+fn probe_input(cfg: MdxConfig, stft: &mut Stft) -> Vec<f32> {
+    let len = cfg.chunk();
+    let plane = cfg.dim_f * cfg.dim_t;
+    let mut seed = 0x2545_f491_u32;
+    let mut input = vec![0f32; 4 * plane];
+    for ch in 0..2 {
+        let x: Vec<f32> = (0..len)
+            .map(|i| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let t = i as f32 / MODEL_RATE as f32;
+                let tone: f32 = (1..8).map(|h| (std::f32::consts::TAU * 220.0 * h as f32 * t + ch as f32).sin() / h as f32).sum();
+                tone * 0.15 + (seed as f32 / u32::MAX as f32 - 0.5) * 0.05
+            })
+            .collect();
+        let (re, im) = ((ch * 2) * plane, (ch * 2 + 1) * plane);
+        stft.forward(&x, |t, spec| {
+            for f in 0..cfg.dim_f {
+                input[re + f * cfg.dim_t + t] = spec[f].re;
+                input[im + f * cfg.dim_t + t] = spec[f].im;
+            }
+        });
+    }
+    input
+}
+
+/// Time one chunk (after a warm-up run, which includes compiling for the GPU).
+#[cfg(has_ort)]
+fn timed(session: &mut Session, cfg: MdxConfig, input: &[f32]) -> Result<(Vec<f32>, f32), String> {
+    run_chunk(session, cfg, input)?;
+    let t = std::time::Instant::now();
+    let out = run_chunk(session, cfg, input)?;
+    Ok((out, t.elapsed().as_secs_f32() * 1000.0))
+}
+
+#[cfg(has_ort)]
+impl Separator {
+    /// Load the model. `accel` picks CPU or GPU; in auto mode the GPU is
+    /// tested once (same result, faster?) and the verdict kept in `checks`.
+    pub fn load(model: &Path, spec: MdxConfig, accel: Accel, checks: &Path) -> Result<Self, String> {
+        let env = environment()?;
+        let want_gpu = match (accel, GPU_BACKEND) {
+            (_, None) | (Accel::Cpu, _) => false,
+            (Accel::Gpu, _) => true,
+            (Accel::Auto, Some(_)) => Self::check(&env, model, spec, checks).use_gpu(),
+        };
+        if want_gpu {
+            match build_session(&env, model, true) {
+                Ok(session) => return Ok(Self::new(env, session, spec, model, true)),
+                // Forced GPU that can't start: the CPU still works.
+                Err(e) => eprintln!("GPU separation unavailable, using the CPU: {e}"),
             }
         }
+        let session = build_session(&env, model, false)?;
+        Ok(Self::new(env, session, spec, model, false))
+    }
+
+    fn new(env: ort::environment::Environment, session: Session, spec: MdxConfig, model: &Path, gpu: bool) -> Self {
+        let cfg = model_config(&session, spec);
         let stft = Stft::new(cfg.n_fft, cfg.hop);
-        Ok(Self { session, _env: env, cfg, stft })
+        Self { session, env, cfg, stft, model: model.to_path_buf(), gpu }
+    }
+
+    /// The saved GPU check for this model, running it first if there is none.
+    pub fn check(env: &ort::environment::Environment, model: &Path, spec: MdxConfig, checks: &Path) -> GpuCheck {
+        // One check at a time (startup's and a song's): the second waits
+        // and then finds the result saved.
+        static CHECKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = CHECKING.lock().unwrap_or_else(|e| e.into_inner());
+        let name = model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let backend = GPU_BACKEND.unwrap_or("none").to_string();
+        if let Some(c) = load_checks(checks).into_iter().find(|c| c.model == name && c.backend == backend) {
+            return c;
+        }
+        let mut check = GpuCheck { model: name, backend, ok: false, gpu_ms: None, cpu_ms: None, error: None };
+        let result = (|| -> Result<(), String> {
+            let mut gpu = build_session(env, model, true)?;
+            let cfg = model_config(&gpu, spec);
+            let mut stft = Stft::new(cfg.n_fft, cfg.hop);
+            let input = probe_input(cfg, &mut stft);
+            let (g_out, g_ms) = timed(&mut gpu, cfg, &input)?;
+            check.gpu_ms = Some(g_ms);
+            drop(gpu);
+            let mut cpu = build_session(env, model, false)?;
+            let (c_out, c_ms) = timed(&mut cpu, cfg, &input)?;
+            check.cpu_ms = Some(c_ms);
+            // Same result? GPUs compute in a different order (and some in
+            // lower precision): compare the error to the output's level.
+            let (mut err, mut level) = (0f64, 0f64);
+            for (g, c) in g_out.iter().zip(&c_out) {
+                err += ((g - c) as f64).powi(2);
+                level += (*c as f64).powi(2);
+            }
+            let rel = (err / level.max(1e-12)).sqrt();
+            if !rel.is_finite() || rel > 1e-2 {
+                return Err(format!("the GPU's result differs from the CPU's ({:.2}%)", rel * 100.0));
+            }
+            check.ok = true;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            check.error = Some(e);
+        }
+        save_check(checks, &check);
+        check
+    }
+
+    /// Runs on the GPU backend.
+    pub fn on_gpu(&self) -> bool {
+        self.gpu
     }
 
     pub fn config(&self) -> MdxConfig {
@@ -220,14 +466,17 @@ impl Separator {
     }
 
     fn infer(&mut self, input: &[f32]) -> Result<Vec<f32>, String> {
-        let cfg = self.cfg;
-        let tensor = Tensor::from_array(([1usize, 4, cfg.dim_f, cfg.dim_t], input.to_vec())).map_err(|e| e.to_string())?;
-        let outputs = self.session.run(ort::inputs![tensor]).map_err(|e| format!("Separation failed: {e}"))?;
-        let (_, out) = outputs[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
-        if out.len() < 4 * cfg.dim_f * cfg.dim_t {
-            return Err("The separation model returned an unexpected shape".into());
+        match run_chunk(&mut self.session, self.cfg, input) {
+            Err(e) if self.gpu => {
+                // The GPU failed (driver reset, out of memory…): carry on on
+                // the CPU from this chunk.
+                eprintln!("GPU separation failed, switching to the CPU: {e}");
+                self.session = build_session(&self.env, &self.model, false)?;
+                self.gpu = false;
+                run_chunk(&mut self.session, self.cfg, input)
+            }
+            r => r,
         }
-        Ok(out.to_vec())
     }
 
     /// Separate interleaved stereo at [`MODEL_RATE`]. `on_segment` receives
@@ -305,6 +554,27 @@ impl Separator {
     }
 }
 
+/// The GPU check for `model` (see [`Separator::check`]); `fresh` runs it
+/// again instead of using the saved result.
+#[cfg(has_ort)]
+pub fn gpu_check(model: &Path, spec: MdxConfig, checks: &Path, fresh: bool) -> Result<GpuCheck, String> {
+    if GPU_BACKEND.is_none() {
+        return Err("This computer has no supported GPU backend".into());
+    }
+    if fresh {
+        let name = model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut all = load_checks(checks);
+        all.retain(|c| c.model != name);
+        let _ = std::fs::write(checks, serde_json::to_vec_pretty(&all).unwrap_or_default());
+    }
+    Ok(Separator::check(&environment()?, model, spec, checks))
+}
+
+#[cfg(not(has_ort))]
+pub fn gpu_check(_model: &Path, _spec: MdxConfig, _checks: &Path, _fresh: bool) -> Result<GpuCheck, String> {
+    Err(UNAVAILABLE.into())
+}
+
 /// Stand-in for builds without ONNX Runtime; callers check [`AVAILABLE`].
 #[cfg(not(has_ort))]
 pub struct Separator {
@@ -313,8 +583,12 @@ pub struct Separator {
 
 #[cfg(not(has_ort))]
 impl Separator {
-    pub fn load(_model: &Path, _spec: MdxConfig) -> Result<Self, String> {
+    pub fn load(_model: &Path, _spec: MdxConfig, _accel: Accel, _checks: &Path) -> Result<Self, String> {
         Err(UNAVAILABLE.into())
+    }
+
+    pub fn on_gpu(&self) -> bool {
+        false
     }
 
     pub fn config(&self) -> MdxConfig {
@@ -421,6 +695,23 @@ mod tests {
         let y = st.inverse(frames, len, |t, s| s.copy_from_slice(&spec[t]));
         let err = x.iter().zip(&y).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         assert!(err < 1e-4, "max error {err}");
+    }
+
+    #[test]
+    fn gpu_used_only_when_ok_and_clearly_faster() {
+        let c = |ok, gpu, cpu| GpuCheck { model: "m".into(), backend: "b".into(), ok, gpu_ms: gpu, cpu_ms: cpu, error: None };
+        assert!(c(true, Some(400.0), Some(5000.0)).use_gpu());
+        assert!(!c(true, Some(900.0), Some(1000.0)).use_gpu(), "barely faster: stay on the CPU");
+        assert!(!c(false, Some(400.0), Some(5000.0)).use_gpu(), "different result");
+        assert!(!c(true, None, Some(5000.0)).use_gpu());
+
+        let file = std::env::temp_dir().join(format!("ok-gpu-checks-{}.json", std::process::id()));
+        save_check(&file, &c(true, Some(1.0), Some(2.0)));
+        save_check(&file, &c(false, None, None)); // same model + backend: replaces
+        let all = load_checks(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(all.len(), 1);
+        assert!(!all[0].ok);
     }
 
     #[test]

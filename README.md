@@ -63,6 +63,7 @@ Run the same command again any time to update to the newest version. The install
 | OS | macOS 11, Windows 10 (64-bit), or 64-bit Linux from 2024 or newer (glibc 2.39+: Ubuntu 24.04, Fedora 40, Debian 13…) | Latest version |
 | Memory | 8 GB RAM | 16 GB RAM |
 | CPU | Any 64-bit dual-core from the last ~8 years | 4+ cores (separation runs 5–15× faster than real time) |
+| GPU | Not required | Windows: any DirectX 12 GPU (NVIDIA, AMD, Intel, including integrated). Apple Silicon: built in. Separation then runs several times faster |
 | Disk | ~300 MB, plus up to 6 GB of cache (cleaned automatically) | SSD |
 | Audio | Any microphone and speakers | Headphones and a USB microphone, or the SingStar USB mics for two players |
 
@@ -98,6 +99,7 @@ Run the same command again any time to update to the newest version. The install
 ### 🎵 Songs & lyrics
 - **Search anything.** The catalogue comes from the iTunes Search API, with Deezer as a fallback.
 - **AI vocal separation, on your computer.** Open Karaoke finds the original recording on YouTube and splits it into instrumental and vocals with [UVR](https://github.com/Anjok07/ultimatevocalremovergui)'s MDX-Net *Inst HQ 3* model, running locally on [ONNX Runtime](https://onnxruntime.ai). Nothing is uploaded, and it works for any song, even ones nobody has made a karaoke version of.
+- **On your GPU.** Separation runs on the graphics card when that's faster: through DirectML on Windows (any DirectX 12 GPU) and CoreML on Apple Silicon. The GPU is tested once against the CPU (same result? how much faster?) and *Automatic* only uses it when it wins. In our tests on an Intel Arc laptop GPU, a song separated about 8× faster than on the CPU, which also leaves the CPU free for your voice. Choose *Automatic*, *GPU* or *CPU* in **Audio setup → AI separation**. Linux uses the CPU for now.
 - **Sing within seconds.** Separation streams: once the first 30 s are ready you can start, and the rest finishes while you sing (5–15× faster than real time on typical machines). On slower computers it waits for a bigger head start so you never catch up. Finished songs are cached, so next time they start instantly.
 - **Lyrics in perfect sync.** The instrumental is cut from the same recording the lyrics are timed to, so they line up by construction. You can fine-tune with `[` / `]`.
 - **Pick the recording.** The **Song** tab lists every version found. Choose another if the first has a long intro or is a live cut. A basic centre-channel vocal remover is there as an instant fallback.
@@ -215,7 +217,7 @@ mic → low-cut → gate → McLeod pitch detector (every 4 ms)
 - **Key detection** compares a whole-song chromagram with the Krumhansl–Kessler key profiles.
 - **Melody extraction** pitch-tracks the separated vocal as it streams in and turns the contour into note bars. The score compares each singer's pitch with the note sounding at that moment, allowing for the delay between hearing and singing.
 - **Multi-channel mics** go through a channel picker before the chain: with one player it follows the loudest mic (with hysteresis and a crossfade); with two players the channels are split into two independent vocal chains, mixed at the output.
-- **Vocal separation** runs the MDX-Net model on overlapping 6-second chunks of the song's spectrogram (a PyTorch-compatible STFT written in Rust), keeping each chunk's clean centre. Finished chunks stream into a lock-free buffer that the audio thread plays from while the rest is still being separated.
+- **Vocal separation** runs the MDX-Net model on overlapping 6-second chunks of the song's spectrogram (a PyTorch-compatible STFT written in Rust), keeping each chunk's clean centre. It runs on ONNX Runtime's DirectML (Windows) or CoreML (Apple Silicon) backend when the one-time GPU check finds it gives the same result faster, and falls back to the CPU on any GPU error, even mid-song. Finished chunks stream into a lock-free buffer that the audio thread plays from while the rest is still being separated.
 
 **Why Rust and not a browser audio stack?** You hear your own voice through the app. A browser audio stack typically adds 30–50 ms of round-trip delay, which is enough to throw off your timing. Native audio through [cpal](https://github.com/RustAudio/cpal), plus a lock-free design, keeps that delay low.
 
@@ -237,12 +239,13 @@ Run the DSP test suite:
 cd src-tauri && cargo test
 ```
 
-Diagnostic tools for microphones and melody tracking:
+Diagnostic tools for microphones, melody tracking and AI separation:
 
 ```bash
 cd src-tauri
 cargo run --example mic_probe -- usbmic 12 out.wav     # formats, callback sizes, real sample rate, per-channel level / noise / clipping / cross-talk
 cargo run --example reference_check -- ID.vocals.wav   # melody notes extracted from a separated vocal stem
+cargo run --example separation_bench -- model.onnx song.m4a 60   # AI separation speed on the GPU vs the CPU, and how close their results are
 ```
 
 <details>
@@ -317,7 +320,7 @@ AI separation is very good but not perfect. Faint traces can remain on heavily p
 <details>
 <summary><b>Will the AI separation work on my computer?</b></summary>
 
-It runs on any 64-bit Mac, Windows or Linux PC with 8 GB of RAM. While a song is being separated it briefly uses about 4 GB of memory, so close heavy apps on 8 GB machines. Speed depends on the processor: a recent laptop separates a 4-minute song in under a minute, and older ones take a few minutes. You can start singing long before it finishes either way.
+It runs on any 64-bit Mac, Windows or Linux PC with 8 GB of RAM. While a song is being separated it briefly uses about 4 GB of memory, so close heavy apps on 8 GB machines. Speed depends on the processor: a recent laptop separates a 4-minute song in under a minute, and older ones take a few minutes. With a GPU (Windows with DirectX 12, or Apple Silicon) it is several times faster: see **Audio setup → AI separation**. You can start singing long before it finishes either way.
 </details>
 
 <details>
@@ -349,7 +352,8 @@ In `Music/Open Karaoke` inside your home folder. The folder button in the Voice 
 - [x] Melody-guided scoring (compare against the original vocal line, not only the key)
 - [x] Two microphones (SingStar blue / red), each with its own voice and score
 - [x] Team battle party mode
-- [ ] GPU acceleration for separation (CoreML / DirectML)
+- [x] GPU acceleration for separation (DirectML on Windows, CoreML on Apple Silicon)
+- [ ] GPU separation on Linux
 - [ ] Playlists and a party queue
 - [ ] Interface translations
 - [ ] Signed and notarized builds
