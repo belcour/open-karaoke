@@ -8,11 +8,16 @@
  * Once every player of both teams has had a turn, the next round is "All
  * Along": each whole team sings together on its mic, for 3 points. Then a new
  * cycle starts with a fresh order. A battle never opens with All Along.
+ *
+ * Songs come from a shuffled play order (the deck), dealt once and kept, so
+ * the next round's song is known in advance: it is downloaded and separated
+ * while the current round is sung (`startLookahead`), and starts at once.
  */
 import { create } from "zustand";
-import type { AudioStatus, SongMeta } from "./api";
+import { api, onSeparateDone, onStemsError, onStemsReady, type AudioStatus, type SongMeta } from "./api";
 import { lyricsKnown, openSong } from "./loader";
 import { playerScore } from "./melody";
+import { prepareAhead, prepareFailed } from "./prepare";
 import { useStore } from "./store";
 
 export type Team = "blue" | "red";
@@ -51,6 +56,10 @@ interface Saved {
   sung: Record<Team, string[]>;
   /** Songs already sung in this competition (cleared by Reset points). */
   songsPlayed: string[];
+  /** Upcoming songs in play order (song ids from "Sung recently"). */
+  deck: string[];
+  /** The deck was dealt again after every song had been sung: say so at the next round. */
+  deckRestarted: boolean;
 }
 
 /**
@@ -89,6 +98,8 @@ interface TeamsStore extends Saved {
   addPlayer: (team: Team, name: string) => boolean;
   removePlayer: (team: Team, name: string) => void;
   resetPoints: () => void;
+  /** The song the next round will use (dealing the deck if needed). */
+  upcoming: () => SongMeta | null;
   launchRound: () => void;
   finishRound: () => void;
   endGame: () => void;
@@ -103,6 +114,8 @@ const EMPTY: Saved = {
   lastSongId: null,
   sung: { blue: [], red: [] },
   songsPlayed: [],
+  deck: [],
+  deckRestarted: false,
 };
 
 function load(): Saved {
@@ -114,21 +127,64 @@ function load(): Saved {
   }
 }
 
-function shuffle<T>(xs: T[]): T[] {
+/** A random number in [0, 1); tests pass a seeded one. */
+export type Rng = () => number;
+
+export function shuffle<T>(xs: T[], rng: Rng = Math.random): T[] {
   const a = [...xs];
   for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     [a[i], a[j]] = [a[j], a[i]];
   }
   return a;
 }
 
+export interface DealInput {
+  /** Songs a round can use, in "Sung recently" order. */
+  songs: SongMeta[];
+  /** The saved play order (song ids). */
+  deck: string[];
+  /** Songs sung to the end in this competition. */
+  played: string[];
+  /** The song of the round on now, if any: never dealt. */
+  current?: string | null;
+  /** The last song a round used: not first in a fresh deal. */
+  lastSongId: string | null;
+}
+
+/**
+ * The play order, kept up to date: songs that can't be sung any more drop
+ * out, songs added to "Sung recently" since it was dealt join at a random
+ * place, and once it runs out every song is dealt again (avoiding the one
+ * just sung first). `restarted`: it was dealt again after songs had been
+ * played, so the competition's played list starts over.
+ */
+export function dealDeck({ songs, deck: saved, played: playedIds, current, lastSongId }: DealInput, rng: Rng = Math.random): { deck: SongMeta[]; restarted: boolean } {
+  const byId = new Map(songs.map((m) => [m.id, m]));
+  const played = new Set(playedIds);
+  const deck = saved.map((id) => byId.get(id)).filter((m): m is SongMeta => !!m && m.id !== current);
+  const known = new Set(deck.map((m) => m.id));
+  for (const m of songs) {
+    if (known.has(m.id) || played.has(m.id) || m.id === current) continue;
+    deck.splice(Math.floor(rng() * (deck.length + 1)), 0, m);
+    known.add(m.id);
+  }
+  let restarted = false;
+  if (!deck.length && songs.length) {
+    deck.push(...shuffle(songs.filter((m) => m.id !== current), rng));
+    if (!deck.length) deck.push(...songs); // a single song: it comes back
+    if (deck.length > 1 && deck[0].id === lastSongId) [deck[0], deck[1]] = [deck[1], deck[0]];
+    restarted = played.size > 0;
+  }
+  return { deck, restarted };
+}
+
 export const useTeams = create<TeamsStore>((set, get) => {
   const save = (patch: Partial<Saved>) => {
     set(patch);
-    const { players, points, queue, last, lastSongId, sung, songsPlayed } = get();
+    const { players, points, queue, last, lastSongId, sung, songsPlayed, deck, deckRestarted } = get();
     try {
-      localStorage.setItem(KEY, JSON.stringify({ players, points, queue, last, lastSongId, sung, songsPlayed }));
+      localStorage.setItem(KEY, JSON.stringify({ players, points, queue, last, lastSongId, sung, songsPlayed, deck, deckRestarted }));
     } catch {
       /* storage unavailable */
     }
@@ -148,9 +204,24 @@ export const useTeams = create<TeamsStore>((set, get) => {
     return name;
   };
 
+  /** Songs a round can use: in "Sung recently", with lyrics, and preparable. */
+  const singable = () => useStore.getState().history.filter((h) => lyricsKnown(h.id) && !prepareFailed(h.id));
+
+  /** The play order (see `dealDeck`), saved when it changes. */
+  const deal = (): SongMeta[] => {
+    const { deck: saved, songsPlayed, lastSongId, game } = get();
+    const { deck, restarted } = dealDeck({ songs: singable(), deck: saved, played: songsPlayed, current: game?.song.id, lastSongId });
+    const ids = deck.map((m) => m.id);
+    if (restarted) save({ deck: ids, songsPlayed: [], deckRestarted: true });
+    else if (ids.join() !== saved.join()) save({ deck: ids });
+    return deck;
+  };
+
   return {
     ...load(),
     game: null,
+
+    upcoming: () => deal()[0] ?? null,
 
     addPlayer: (team, raw) => {
       const name = raw.trim().slice(0, 32);
@@ -177,11 +248,13 @@ export const useTeams = create<TeamsStore>((set, get) => {
         sung: { blue: [], red: [] },
         last: { blue: null, red: null },
         songsPlayed: [],
+        deck: [],
+        deckRestarted: false,
       }),
 
     launchRound: () => {
       const app = useStore.getState();
-      const { players, lastSongId } = get();
+      const { players } = get();
       if (!players.blue.length || !players.red.length) {
         app.toast("Add at least one player to each team first.", "error");
         return;
@@ -190,21 +263,17 @@ export const useTeams = create<TeamsStore>((set, get) => {
         app.toast("Sing a song first: rounds pick from “Sung recently”.", "error");
         return;
       }
-      // Only songs with lyrics can be sung.
-      const singable = app.history.filter((h) => lyricsKnown(h.id));
-      if (!singable.length) {
+      // The next song in play order (only songs with lyrics can be sung).
+      const song = deal()[0];
+      if (!song) {
         app.toast("None of the songs in “Sung recently” has lyrics yet.", "error");
         return;
       }
-      // Songs not sung yet in this competition; once all have been, start over
-      // (still avoiding the one just sung).
-      let fresh = singable.filter((h) => !get().songsPlayed.includes(h.id));
-      if (!fresh.length) {
-        save({ songsPlayed: [] });
-        fresh = singable.length > 1 ? singable.filter((h) => h.id !== lastSongId) : singable;
+      save({ deck: get().deck.filter((id) => id !== song.id) });
+      if (get().deckRestarted) {
+        save({ deckRestarted: false });
         app.toast("Every recent song has been sung in this competition: songs can come up again.", "info");
       }
-      const song = fresh[Math.floor(Math.random() * fresh.length)];
       let game: Game;
       if (allAlongDue(get())) {
         // Everyone has had a turn: the whole teams sing together.
@@ -262,3 +331,46 @@ export const useTeams = create<TeamsStore>((set, get) => {
 useStore.subscribe((s, prev) => {
   if (prev.view === "stage" && s.view !== "stage") useTeams.getState().endGame();
 });
+
+// ------------------------------------------------------------------ lookahead
+
+let ahead = false;
+
+/**
+ * Prepare the next round's song while this one is sung (one song ahead).
+ * A song that can't be prepared drops out of the play order and the one
+ * after it is tried.
+ */
+async function prepareNext() {
+  const { game } = useTeams.getState();
+  if (!game || ahead) return;
+  ahead = true;
+  try {
+    for (let tries = 0; tries < 3; tries++) {
+      const next = useTeams.getState().upcoming();
+      if (!next || next.id === game.song.id) return;
+      if ((await prepareAhead(next)) !== "failed") return;
+    }
+  } finally {
+    ahead = false;
+  }
+}
+
+/** Keep the next round's song prepared during a battle. Call once at startup; returns cleanup. */
+export function startLookahead() {
+  const unsubscribe = useTeams.subscribe((s, prev) => {
+    if (s.game === prev.game) return;
+    if (s.game) void prepareNext();
+    // Battle over: a song still being prepared becomes ordinary background work.
+    else void api.lookaheadEnd().catch(() => {});
+  });
+  // The current song finished separating (the model is free), or a job ended.
+  const listeners = [onSeparateDone(() => void prepareNext()), onStemsReady(() => void prepareNext()), onStemsError(() => void prepareNext())];
+  // Retry while busy (e.g. a song still separating that we don't hear about).
+  const timer = setInterval(() => void prepareNext(), 15_000);
+  return () => {
+    unsubscribe();
+    clearInterval(timer);
+    for (const un of listeners) void un.then((f) => f());
+  };
+}

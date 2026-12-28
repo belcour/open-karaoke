@@ -6,9 +6,9 @@ use open_karaoke_lib::audio::{decode, separate};
 use std::path::Path;
 use std::time::Instant;
 
-fn separate(model: &Path, accel: separate::Accel, mix: &[f32], checks: &Path) -> (Vec<f32>, f64, bool) {
+fn separate(model: &Path, accel: separate::Accel, threads: Option<usize>, mix: &[f32], checks: &Path) -> (Vec<f32>, f64, bool) {
     let t = Instant::now();
-    let mut sep = separate::Separator::load(model, separate::MODEL.config, accel, checks).expect("load model");
+    let mut sep = separate::Separator::load(model, separate::MODEL.config, accel, checks, threads).expect("load model");
     let load = t.elapsed().as_secs_f64();
     let on_gpu = sep.on_gpu();
     let mut out = Vec::with_capacity(mix.len());
@@ -44,11 +44,15 @@ fn main() {
     }
 
     println!("GPU:");
-    let (gpu, g_secs, on_gpu) = separate(model, separate::Accel::Gpu, &mix, &checks);
+    let (gpu, g_secs, on_gpu) = separate(model, separate::Accel::Gpu, Some(2), &mix, &checks);
     println!("  ran on the GPU: {on_gpu}, {:.1}x real time", audio_secs / g_secs);
-    println!("CPU:");
-    let (cpu, c_secs, _) = separate(model, separate::Accel::Cpu, &mix, &checks);
+    println!("CPU (all cores):");
+    let (cpu, c_secs, _) = separate(model, separate::Accel::Cpu, None, &mix, &checks);
     println!("  {:.1}x real time", audio_secs / c_secs);
+    // What a team battle's next song gets while someone sings, without a GPU.
+    println!("CPU (2 threads, as when preparing the next song during a round):");
+    let (_, l_secs, _) = separate(model, separate::Accel::Cpu, Some(2), &mix, &checks);
+    println!("  {:.1}x real time", audio_secs / l_secs);
 
     let (mut err, mut level, mut peak) = (0f64, 0f64, 0f32);
     for (g, c) in gpu.iter().zip(&cpu) {

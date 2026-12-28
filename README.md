@@ -106,7 +106,7 @@ Run the same command again any time to update to the newest version. The install
 - **Time-synced lyrics** from [LRCLIB](https://lrclib.net), with a smooth word-by-word wipe, countdown dots before each verse, and support for word-timed ("enhanced") LRC.
 - **UltraStar song files (optional).** Sign in with a free [USDB](https://usdb.animux.de) account in **Audio setup** and songs that have an UltraStar file get syllable-timed lyrics and the exact note of every syllable. The file is lined up automatically with the recording being played (first against the LRCLIB timings, then against the melody heard in the separated vocals). Your login stays on your computer and is only sent to USDB.
 - **Phonetic lyrics.** Korean, Japanese kana, Chinese (pinyin), Russian/Ukrainian and Greek lyrics can be shown in Latin letters under each line, written the way they are sung.
-- **Ready before you sing.** While you're on the main page, songs in *Sung recently* that aren't separated yet are prepared in the background, one at a time, so they start instantly. All background work pauses while someone is singing.
+- **Ready before you sing.** While you're on the main page, songs in *Sung recently* that aren't separated yet are prepared in the background, one at a time, so they start instantly. All background work pauses while someone is singing, except in a [team battle](#-team-battle), where the next round's song is prepared on a light budget.
 - **Guide vocal.** Mix in the *isolated* original singer, with no instruments, while you learn a song.
 - **Key & tempo change.** Shift the music ±6 semitones or play it at 70–130 % speed using [Signalsmith Stretch](https://signalsmith-audio.co.uk/code/stretch/). The autotune key follows automatically.
 
@@ -156,11 +156,13 @@ If both teams end up on the same mic (for example a single one-channel microphon
 Click **Teams** on the main page for a party game: **blue team vs red team**.
 
 1. **Add players** to each team (names are remembered between sessions).
-2. Press **Launch karaoke.** Each round draws one singer per team and a random song from *Sung recently* (only songs with lyrics). Blue sings on the blue mic, red on the red mic.
+2. Press **Launch karaoke.** Each round draws one singer per team and the next song of a shuffled play order made from *Sung recently* (only songs with lyrics). Blue sings on the blue mic, red on the red mic.
 3. A **countdown** shows the match-up while the song loads (longer if it still has to be separated), then the song starts by itself.
 4. At the end, the **duel card** shows both scores. The best score wins **1 point** for their team (equal scores are a tie). After 5 seconds the next round starts automatically.
 
 **Fair turns.** Each team sings from its own shuffled queue, so everyone sings once before anyone sings twice, and a new cycle never opens with whoever closed the last one. Songs aren't repeated within a competition until every recent song has been sung.
+
+**The next song is ready.** Because the play order is dealt in advance, the next round's song is downloaded and separated while the current round is sung, so the next round starts straight away. To leave the CPU to the singers, this uses the GPU when there is one, or only 2 CPU threads otherwise, and it waits until the song being sung is fully separated. A song that can't be prepared (no recording found, download failed) is skipped.
 
 **All Along.** Once every player of both teams has had their turn, the next round is **All Along**: each *whole team* sings together on its mic, for **3 points**. Then a fresh cycle of solo turns begins. A battle never opens with All Along; it comes right after the next duel.
 
@@ -255,7 +257,7 @@ cargo run --example separation_bench -- model.onnx song.m4a 60   # AI separation
 src/                    React + TypeScript UI
   components/           Stage, Lyrics, PitchGraph, VoiceLab, Panels, Search, Teams, …
   lib/                  API bindings, store, LRC parser, source ranking, presets
-  lib/teams.ts          team battle: players, turn order, rounds, All Along, points
+  lib/teams.ts          team battle: players, turn order, song play order, rounds, All Along, points
   lib/melody.ts         melody in use and per-singer scoring
   lib/ultrastar.ts      UltraStar file parsing and alignment
   lib/romanize.ts       phonetic lyrics

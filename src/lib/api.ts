@@ -189,7 +189,9 @@ export const api = {
   songSeparate: (path: string, id: string, job: number) => invoke<SongInfo>("song_separate", { path, id, job }),
   stemsCached: (ids: string[]) => invoke<string[]>("stems_cached", { ids }),
   /** Separate into the cache only. false = already cached; rejects with "busy". */
-  stemsPrepare: (path: string, id: string) => invoke<boolean>("stems_prepare", { path, id }),
+  /** `lookahead`: the next song of a team battle, prepared while the current one is sung. */
+  stemsPrepare: (path: string, id: string, lookahead = false) => invoke<boolean>("stems_prepare", { path, id, lookahead }),
+  lookaheadEnd: () => invoke<void>("lookahead_end"),
   backgroundPause: (paused: boolean) => invoke<void>("background_pause", { paused }),
   referenceNotes: () => invoke<RefUpdate>("reference_notes"),
   songVocalRemoval: (path: string) => invoke<SongInfo>("song_vocal_removal", { path }),

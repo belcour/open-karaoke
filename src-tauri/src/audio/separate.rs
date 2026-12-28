@@ -237,6 +237,8 @@ pub struct Separator {
     model: PathBuf,
     /// The session runs on the GPU backend ([`GPU_BACKEND`]).
     gpu: bool,
+    /// CPU threads (when on the CPU, or after falling back to it).
+    threads: usize,
 }
 
 /// ONNX Runtime allows a single environment per process: every model
@@ -281,7 +283,7 @@ fn gpu_provider() -> Option<ort::ep::ExecutionProviderDispatch> {
 }
 
 #[cfg(has_ort)]
-fn build_session(env: &ort::environment::Environment, model: &Path, gpu: bool) -> Result<Session, String> {
+fn build_session(env: &ort::environment::Environment, model: &Path, gpu: bool, threads: usize) -> Result<Session, String> {
     let fail = |e: &dyn std::fmt::Display| format!("Could not load the vocal separation model: {e}");
     let mut b = Session::builder(env)
         .map_err(|e| fail(&e))?
@@ -304,7 +306,7 @@ fn build_session(env: &ort::environment::Environment, model: &Path, gpu: bool) -
             .map_err(|e| fail(&e))?;
     } else {
         b = b
-            .with_intra_threads(cpu_threads())
+            .with_intra_threads(threads)
             .map_err(|e| fail(&e))?
             .with_allocator(
                 ort::memory::MemoryInfo::new(
@@ -388,7 +390,10 @@ fn timed(session: &mut Session, cfg: MdxConfig, input: &[f32]) -> Result<(Vec<f3
 impl Separator {
     /// Load the model. `accel` picks CPU or GPU; in auto mode the GPU is
     /// tested once (same result, faster?) and the verdict kept in `checks`.
-    pub fn load(model: &Path, spec: MdxConfig, accel: Accel, checks: &Path) -> Result<Self, String> {
+    /// `threads` limits the CPU threads (the GPU needs few anyway): a song
+    /// prepared ahead while someone sings must leave the CPU to their voice.
+    pub fn load(model: &Path, spec: MdxConfig, accel: Accel, checks: &Path, threads: Option<usize>) -> Result<Self, String> {
+        let threads = threads.unwrap_or_else(cpu_threads).clamp(1, cpu_threads());
         let env = environment()?;
         let want_gpu = match (accel, GPU_BACKEND) {
             (_, None) | (Accel::Cpu, _) => false,
@@ -396,20 +401,20 @@ impl Separator {
             (Accel::Auto, Some(_)) => Self::check(&env, model, spec, checks).use_gpu(),
         };
         if want_gpu {
-            match build_session(&env, model, true) {
-                Ok(session) => return Ok(Self::new(env, session, spec, model, true)),
+            match build_session(&env, model, true, threads) {
+                Ok(session) => return Ok(Self::new(env, session, spec, model, true, threads)),
                 // Forced GPU that can't start: the CPU still works.
                 Err(e) => eprintln!("GPU separation unavailable, using the CPU: {e}"),
             }
         }
-        let session = build_session(&env, model, false)?;
-        Ok(Self::new(env, session, spec, model, false))
+        let session = build_session(&env, model, false, threads)?;
+        Ok(Self::new(env, session, spec, model, false, threads))
     }
 
-    fn new(env: ort::environment::Environment, session: Session, spec: MdxConfig, model: &Path, gpu: bool) -> Self {
+    fn new(env: ort::environment::Environment, session: Session, spec: MdxConfig, model: &Path, gpu: bool, threads: usize) -> Self {
         let cfg = model_config(&session, spec);
         let stft = Stft::new(cfg.n_fft, cfg.hop);
-        Self { session, env, cfg, stft, model: model.to_path_buf(), gpu }
+        Self { session, env, cfg, stft, model: model.to_path_buf(), gpu, threads }
     }
 
     /// The saved GPU check for this model, running it first if there is none.
@@ -425,14 +430,14 @@ impl Separator {
         }
         let mut check = GpuCheck { model: name, backend, ok: false, gpu_ms: None, cpu_ms: None, error: None };
         let result = (|| -> Result<(), String> {
-            let mut gpu = build_session(env, model, true)?;
+            let mut gpu = build_session(env, model, true, cpu_threads())?;
             let cfg = model_config(&gpu, spec);
             let mut stft = Stft::new(cfg.n_fft, cfg.hop);
             let input = probe_input(cfg, &mut stft);
             let (g_out, g_ms) = timed(&mut gpu, cfg, &input)?;
             check.gpu_ms = Some(g_ms);
             drop(gpu);
-            let mut cpu = build_session(env, model, false)?;
+            let mut cpu = build_session(env, model, false, cpu_threads())?;
             let (c_out, c_ms) = timed(&mut cpu, cfg, &input)?;
             check.cpu_ms = Some(c_ms);
             // Same result? GPUs compute in a different order (and some in
@@ -471,7 +476,7 @@ impl Separator {
                 // The GPU failed (driver reset, out of memory…): carry on on
                 // the CPU from this chunk.
                 eprintln!("GPU separation failed, switching to the CPU: {e}");
-                self.session = build_session(&self.env, &self.model, false)?;
+                self.session = build_session(&self.env, &self.model, false, self.threads)?;
                 self.gpu = false;
                 run_chunk(&mut self.session, self.cfg, input)
             }
@@ -583,7 +588,7 @@ pub struct Separator {
 
 #[cfg(not(has_ort))]
 impl Separator {
-    pub fn load(_model: &Path, _spec: MdxConfig, _accel: Accel, _checks: &Path) -> Result<Self, String> {
+    pub fn load(_model: &Path, _spec: MdxConfig, _accel: Accel, _checks: &Path, _threads: Option<usize>) -> Result<Self, String> {
         Err(UNAVAILABLE.into())
     }
 

@@ -54,7 +54,7 @@ struct AppState {
     generation: Arc<AtomicU32>,
     /// The AI model, loaded once and reused for every song (with the
     /// setting it was loaded for).
-    separator: Arc<Mutex<Option<(Accel, Separator)>>>,
+    separator: Arc<Mutex<Option<(Accel, bool, Separator)>>>,
     /// Where separation runs: auto, GPU or CPU (saved in `separation.json`).
     accel: Mutex<Accel>,
     /// The separation feeding the loaded song. Only one separation runs at a
@@ -159,7 +159,13 @@ struct JobCtl {
     /// No longer feeding playback: only the cache is written, and the job
     /// pauses with `bg_paused`.
     detached: AtomicBool,
+    /// The next song of a team battle, prepared while the current one is
+    /// sung: it doesn't pause, and runs on few CPU threads.
+    lookahead: AtomicBool,
 }
+
+/// CPU threads for a song prepared ahead while someone sings.
+const LOOKAHEAD_THREADS: usize = 2;
 
 struct Worker {
     handle: std::thread::JoinHandle<()>,
@@ -480,7 +486,7 @@ async fn song_separate(app: AppHandle, state: State<'_, AppState>, path: String,
     state.engine.set_track(Some(Arc::new(track)), 0);
     start_reference(&state);
 
-    let ctl = Arc::new(JobCtl { id: id_for_job, cancel: AtomicBool::new(false), detached: AtomicBool::new(false) });
+    let ctl = Arc::new(JobCtl { id: id_for_job, cancel: AtomicBool::new(false), detached: AtomicBool::new(false), lookahead: AtomicBool::new(false) });
     let work = SeparationJob {
         app: app.clone(),
         job,
@@ -507,8 +513,13 @@ async fn song_separate(app: AppHandle, state: State<'_, AppState>, path: String,
 /// `true` once the work has started ("stems://progress", then "stems://ready"
 /// or "stems://error"). Fails with "busy" while another separation runs or
 /// while singing.
+///
+/// `lookahead`: the next song of a team battle. It may run while singing,
+/// on a few CPU threads, once the song being sung is separated; a paused
+/// background job gives way to it.
 #[tauri::command]
-async fn stems_prepare(app: AppHandle, state: State<'_, AppState>, path: String, id: String) -> Res<bool> {
+async fn stems_prepare(app: AppHandle, state: State<'_, AppState>, path: String, id: String, lookahead: Option<bool>) -> Res<bool> {
+    let lookahead = lookahead.unwrap_or(false);
     let (inst_wav, vox_wav) = stem_paths(&state.dirs.stems, &id)?;
     if inst_wav.is_file() && vox_wav.is_file() {
         return Ok(false);
@@ -516,7 +527,26 @@ async fn stems_prepare(app: AppHandle, state: State<'_, AppState>, path: String,
     if !audio::separate::AVAILABLE {
         return Err(audio::separate::UNAVAILABLE.into());
     }
-    let busy = |s: &AppState| s.bg_paused.load(Relaxed) || Worker::running(&s.worker) || Worker::running(&s.background);
+    if lookahead {
+        if Worker::running(&state.worker) {
+            return Err("busy".into());
+        }
+        let current = state
+            .background
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|w| !w.handle.is_finished())
+            .map(|w| (w.ctl.id.clone(), w.ctl.lookahead.load(Relaxed)));
+        match current {
+            Some((cur, _)) if cur == id => return Ok(true), // already on it
+            Some((_, true)) => return Err("busy".into()),
+            // A job paused while singing (another song) makes room.
+            Some((_, false)) => Worker::stop(&state.background).await,
+            None => {}
+        }
+    }
+    let busy = |s: &AppState| (!lookahead && s.bg_paused.load(Relaxed)) || Worker::running(&s.worker) || Worker::running(&s.background);
     if busy(&state) {
         return Err("busy".into());
     }
@@ -527,7 +557,7 @@ async fn stems_prepare(app: AppHandle, state: State<'_, AppState>, path: String,
     if busy(&state) {
         return Err("busy".into());
     }
-    let ctl = Arc::new(JobCtl { id, cancel: AtomicBool::new(false), detached: AtomicBool::new(true) });
+    let ctl = Arc::new(JobCtl { id, cancel: AtomicBool::new(false), detached: AtomicBool::new(true), lookahead: AtomicBool::new(lookahead) });
     let work = SeparationJob {
         app: app.clone(),
         job: 0,
@@ -553,6 +583,15 @@ async fn stems_prepare(app: AppHandle, state: State<'_, AppState>, path: String,
 #[tauri::command]
 fn background_pause(state: State<'_, AppState>, paused: bool) {
     state.bg_paused.store(paused, Relaxed);
+}
+
+/// The team battle is over: a song being prepared ahead becomes ordinary
+/// background work (it pauses while singing and resumes on the main page).
+#[tauri::command]
+fn lookahead_end(state: State<'_, AppState>) {
+    if let Some(w) = state.background.lock().unwrap().as_ref() {
+        w.ctl.lookahead.store(false, Relaxed);
+    }
 }
 
 /// Saved GPU checks (see `separate::GpuCheck`), in the app data folder.
@@ -594,7 +633,7 @@ fn separation_info(state: State<'_, AppState>) -> SeparationInfo {
     let check = audio::separate::load_checks(&state.dirs.data.join(GPU_CHECKS))
         .into_iter()
         .find(|c| c.model == MODEL.file && Some(c.backend.as_str()) == backend);
-    let on_gpu = state.separator.try_lock().ok().and_then(|s| s.as_ref().map(|(_, sep)| sep.on_gpu()));
+    let on_gpu = state.separator.try_lock().ok().and_then(|s| s.as_ref().map(|(_, _, sep)| sep.on_gpu()));
     SeparationInfo { available: audio::separate::AVAILABLE, accel: *state.accel.lock().unwrap(), gpu_backend: backend, check, on_gpu }
 }
 
@@ -630,7 +669,7 @@ struct Live {
 struct SeparationJob {
     app: AppHandle,
     job: u32,
-    separator: Arc<Mutex<Option<(Accel, Separator)>>>,
+    separator: Arc<Mutex<Option<(Accel, bool, Separator)>>>,
     model: PathBuf,
     /// Interleaved stereo at [`MODEL_RATE`].
     mix: Vec<f32>,
@@ -689,20 +728,23 @@ impl SeparationJob {
         let Self { app, job, separator, model, mix, sr, gen, mut live, inst_wav, vox_wav, ctl, .. } = self;
         let state = app.state::<AppState>();
         let accel = *state.accel.lock().unwrap();
+        // A song prepared ahead while someone sings: few CPU threads.
+        let light = ctl.lookahead.load(Relaxed);
         let cached = separator.lock().unwrap().take();
         let mut sep = match cached {
-            // Loaded for another setting (changed in Audio setup): reload.
-            Some((made, sep)) if made == accel => sep,
+            // Loaded for another setting (changed in Audio setup), or for the
+            // other thread budget: reload (a fraction of a second).
+            Some((made, was_light, sep)) if made == accel && was_light == light => sep,
             stale => {
                 // Free the old model's memory before loading the new one.
                 drop(stale);
                 let checks = state.dirs.data.join(GPU_CHECKS);
-                Separator::load(&model, MODEL.config, accel, &checks)?
+                Separator::load(&model, MODEL.config, accel, &checks, light.then_some(LOOKAHEAD_THREADS))?
             }
         };
         let result = Self::stream(&app, &state, &mut sep, &ctl, job, gen, &mix, sr, live.as_mut());
         // Keep the model loaded for the next song, whatever happened.
-        *separator.lock().unwrap() = Some((accel, sep));
+        *separator.lock().unwrap() = Some((accel, light, sep));
         let (inst_all, vox_all) = result?;
         if let Some(l) = live {
             l.inst_w.finish();
@@ -735,7 +777,7 @@ impl SeparationJob {
             if !ctl.detached.load(Relaxed) {
                 return state.generation.load(Relaxed) == gen;
             }
-            if !state.bg_paused.load(Relaxed) {
+            if !state.bg_paused.load(Relaxed) || ctl.lookahead.load(Relaxed) {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -1225,6 +1267,7 @@ pub fn run() {
             stems_cached,
             stems_prepare,
             background_pause,
+            lookahead_end,
             separation_info,
             separation_set_accel,
             separation_check,

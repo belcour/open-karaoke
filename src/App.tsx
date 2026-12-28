@@ -4,6 +4,7 @@ import { api, onDownloadProgress, onTick } from "./lib/api";
 import { closeSong, listenForSeparation } from "./lib/loader";
 import { listenForMelody } from "./lib/melody";
 import { startPreparing } from "./lib/prepare";
+import { startLookahead } from "./lib/teams";
 import { handleTick, useStore } from "./lib/store";
 import { Back, Expand, Mic, Panel, Settings as SettingsIcon, Users } from "./components/Icons";
 import { Teams } from "./components/Teams";
@@ -188,6 +189,7 @@ export default function App() {
     const tick = onTick(handleTick);
     const stopSeparation = listenForSeparation();
     const stopPreparing = startPreparing();
+    const stopLookahead = startLookahead();
     const stopMelody = listenForMelody();
     const dl = onDownloadProgress((p) => {
       const song = useStore.getState().song;
@@ -202,6 +204,7 @@ export default function App() {
       void tick.then((f) => f());
       stopSeparation();
       stopPreparing();
+      stopLookahead();
       stopMelody();
       void dl.then((f) => f());
     };

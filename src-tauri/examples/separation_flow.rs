@@ -3,7 +3,7 @@
 //! stem cache → reload from cache.
 //! `cargo run --release --example separation_flow -- model.onnx song.m4a out_dir`
 use open_karaoke_lib::audio::decode::{decode_file, write_wav, StreamResampler};
-use open_karaoke_lib::audio::separate::{Growing, Separator, MODEL, MODEL_RATE};
+use open_karaoke_lib::audio::separate::{Accel, Growing, Separator, MODEL, MODEL_RATE};
 use std::path::Path;
 use std::time::Instant;
 
@@ -18,7 +18,7 @@ fn main() {
     let (inst_buf, mut inst_w) = Growing::new(frames * 2);
     let (vox_buf, mut vox_w) = Growing::new(frames * 2);
 
-    let mut sep = Separator::load(model, MODEL.config).expect("model");
+    let mut sep = Separator::load(model, MODEL.config, Accel::Auto, &std::env::temp_dir().join("open-karaoke-gpu-check.json"), None).expect("model");
     let mut rs_i = StreamResampler::new(MODEL_RATE, device_rate).unwrap();
     let mut rs_v = StreamResampler::new(MODEL_RATE, device_rate).unwrap();
     let (mut inst_all, mut vox_all, mut tmp, mut vox) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());

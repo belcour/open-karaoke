@@ -3,6 +3,10 @@
  * "Sung recently" that aren't separated yet are downloaded and separated one
  * at a time into the stem cache, so they start instantly and nothing heavy
  * runs while singing. All work pauses on the stage and in the Voice Lab.
+ *
+ * The one exception is a team battle's next song (`prepareAhead`): it is
+ * prepared while the current round is sung, on a few CPU threads, so the
+ * next round starts at once.
  */
 import { api, errorText, onStemsError, onStemsProgress, onStemsReady, type SongMeta } from "./api";
 import { libraryEntry, saveToLibrary } from "./library";
@@ -57,8 +61,17 @@ async function nextCandidate(): Promise<SongMeta | null> {
   }) ?? null;
 }
 
-/** "started": wait for its event. "next": try another. "stop": not now. */
-async function prepareOne(meta: SongMeta): Promise<"started" | "next" | "stop"> {
+/** Songs that couldn't be prepared this session (no recording found, download failed…). */
+export function prepareFailed(songId: string): boolean {
+  return failed.has(songId);
+}
+
+/**
+ * "started": wait for its event. "next": try another (done already, or
+ * failed). "stop": not now. `lookahead` runs even while singing.
+ */
+async function prepareOne(meta: SongMeta, lookahead = false): Promise<"started" | "next" | "stop"> {
+  const allowed = lookahead ? () => true : onMainPage;
   const entry = libraryEntry(meta.id);
   let originals = entry?.originals ?? [];
   let sourceId = entry?.sourceId || originals[0]?.video.id;
@@ -72,7 +85,7 @@ async function prepareOne(meta: SongMeta): Promise<"started" | "next" | "stop"> 
       return "next";
     }
   }
-  if (!onMainPage()) return "stop";
+  if (!allowed()) return "stop";
 
   st().set({ preparing: { songId: meta.id, fraction: 0 } });
   let path: string;
@@ -84,13 +97,13 @@ async function prepareOne(meta: SongMeta): Promise<"started" | "next" | "stop"> 
     return "next";
   }
   saveToLibrary(meta.id, { sourceId, sourcePath: path, originals });
-  if (!onMainPage()) {
+  if (!allowed()) {
     st().set({ preparing: null });
     return "stop";
   }
 
   try {
-    const started = await api.stemsPrepare(path, sourceId);
+    const started = await api.stemsPrepare(path, sourceId, lookahead);
     if (!started) {
       st().set({ preparing: null, stemsVersion: st().stemsVersion + 1 });
       return "next";
@@ -110,6 +123,24 @@ async function prepareOne(meta: SongMeta): Promise<"started" | "next" | "stop"> 
     failed.add(meta.id);
     return "next";
   }
+}
+
+/**
+ * Get a team battle's next song ready while the current round is sung.
+ * Resolves to "ready" (already separated), "started", "busy" (the current
+ * song is still being separated, or another job runs: try again later) or
+ * "failed" (it can't be prepared: skip it).
+ */
+export async function prepareAhead(meta: SongMeta): Promise<"ready" | "started" | "busy" | "failed"> {
+  if (failed.has(meta.id)) return "failed";
+  const src = libraryEntry(meta.id)?.sourceId;
+  if (src && (await api.stemsCached([src]).catch(() => [] as string[])).length) return "ready";
+  if (inFlight && inFlight === src) return "started";
+  const r = await prepareOne(meta, true);
+  if (r === "started") return "started";
+  if (failed.has(meta.id)) return "failed";
+  // "next" without failing: it was cached meanwhile. "stop": busy or offline.
+  return r === "next" ? "ready" : "busy";
 }
 
 /** Prepare the next song if the main page is showing and nothing is running. */

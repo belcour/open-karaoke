@@ -1,6 +1,6 @@
 //! Checks the separator on a synthetic song whose parts are known:
 //! `cargo run --release --example separate_check -- model.onnx [seconds]`
-use open_karaoke_lib::audio::separate::{MdxConfig, Separator, MODEL_RATE};
+use open_karaoke_lib::audio::separate::{Accel, MdxConfig, Separator, MODEL_RATE};
 use std::f32::consts::TAU;
 use std::time::Instant;
 
@@ -69,7 +69,7 @@ fn main() {
         String::from_utf8_lossy(&out.stdout).trim().parse::<f64>().unwrap_or(0.0) / 1024.0
     };
     println!("rss before load: {:.0} MB", rss());
-    let mut sep = Separator::load(args[0].as_ref(), MdxConfig::INST_HQ_3).expect("load model");
+    let mut sep = Separator::load(args[0].as_ref(), MdxConfig::INST_HQ_3, Accel::Auto, &std::env::temp_dir().join("open-karaoke-gpu-check.json"), None).expect("load model");
     println!("rss after load: {:.0} MB", rss());
     println!("model loaded in {:?} ({:?})", t0.elapsed(), sep.config());
     let t1 = Instant::now();
