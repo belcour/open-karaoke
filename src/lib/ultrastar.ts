@@ -98,14 +98,16 @@ export function toLines(file: UsFile, offset: number): Line[] {
     for (const s of syls) {
       const held = s.text.replace(/~/g, "");
       const startsWord = pendingBreak || /^\s/.test(s.text);
-      pendingBreak = /\s$/.test(s.text);
       const text = held.trim();
       const w = words[words.length - 1];
       if (!text) {
-        // "~": the previous syllable is held longer.
+        // "~": the previous syllable is held longer. A word break before
+        // the hold ("lo " then "~") still separates the next word.
         if (w) w.end = s.end + offset;
+        pendingBreak ||= /\s/.test(s.text);
         continue;
       }
+      pendingBreak = /\s$/.test(s.text);
       if (startsWord || !w) words.push({ text, start: s.start + offset, end: s.end + offset });
       else {
         w.text += text;

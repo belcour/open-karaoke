@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
@@ -17,5 +18,12 @@ export default defineConfig({
   build: {
     target: "es2022",
     sourcemap: false,
+  },
+  // Frontend tests (npm test). jsdom gives them localStorage and a DOM; the
+  // Rust side is faked with @tauri-apps/api/mocks where a test needs it.
+  test: {
+    environment: "jsdom",
+    include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+    restoreMocks: true,
   },
 });

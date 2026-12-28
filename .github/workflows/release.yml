@@ -54,6 +54,10 @@ jobs:
 
       - run: npm ci
 
+      - name: Frontend tests
+        if: runner.os == 'Linux'
+        run: npm test
+
       - name: DSP tests
         if: runner.os == 'Linux'
         working-directory: src-tauri

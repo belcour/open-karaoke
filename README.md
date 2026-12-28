@@ -235,11 +235,14 @@ npm run app        # run in development mode with hot reload
 npm run dist       # build installers for your OS → src-tauri/target/release/bundle/
 ```
 
-Run the DSP test suite:
+Run the tests:
 
 ```bash
-cd src-tauri && cargo test
+npm test                       # frontend: lyrics parsers, team battle rules, song preparation (Vitest)
+cd src-tauri && cargo test     # audio engine and DSP
 ```
+
+Frontend tests sit next to the code (`src/lib/*.test.ts`) and run without the Rust side: commands are answered by a fake backend (`@tauri-apps/api/mocks`). Both suites run on every push (`.github/workflows/ci.yml`).
 
 Diagnostic tools for microphones, melody tracking and AI separation:
 
@@ -367,7 +370,7 @@ Ideas and pull requests are welcome. Open an [issue](https://github.com/osmanahm
 1. Fork the repo and create a branch.
 2. `npm install && npm run app` to start developing.
 3. Keep the audio thread real-time safe: no locks, allocation or I/O in callbacks.
-4. Run `cargo test` and `npx tsc --noEmit` before opening a PR.
+4. Run `npm test`, `npx tsc --noEmit` and `cargo test` before opening a PR.
 
 ## 🙏 Acknowledgements
 
