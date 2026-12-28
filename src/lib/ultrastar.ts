@@ -3,13 +3,16 @@
  * and note. When a song has one, it drives the lyrics (syllable-timed) and
  * the melody (exact notes, for the pitch graph and scoring).
  *
- * The file is timed to whatever recording its author used, so it is lined up
- * with ours: first against LRCLIB's line timings, then, once the vocals are
- * separated, against the melody extracted from them (much more precise).
+ * The file is timed to whatever recording its author used. When that is the
+ * recording being played (USDB files name it: `#VIDEO:v=…`), it is used as
+ * is. Otherwise it is lined up with ours: first against LRCLIB's line
+ * timings, then, once the vocals are separated, against the melody extracted
+ * from them (much more precise).
  */
 import { api, type RefNote, type SongMeta } from "./api";
 import type { Line, Word } from "./lrc";
 import { onReferenceChange, pitchClassDistance, reference, setMelodyOverride } from "./melody";
+import { timedRecording } from "./sources";
 import { useStore, type LyricsState, type UltraState } from "./store";
 
 export interface UsSyllable {
@@ -24,6 +27,8 @@ export interface UsFile {
   lines: UsSyllable[][];
   /** Pitched notes (no freestyle / rap), sorted, in the file's seconds. */
   notes: RefNote[];
+  /** The YouTube recording the file is timed to, if it says. */
+  recording: string | null;
 }
 
 /** Parse an UltraStar .txt (format 0.x and 1.x, solo and duet). */
@@ -37,7 +42,8 @@ export function parseUltrastar(txt: string): UsFile {
   }
   const num = (s: string | undefined) => (s ? parseFloat(s.replace(",", ".")) : NaN);
   const bpm = num(head.BPM);
-  if (!(bpm > 0)) return { lines: [], notes: [] };
+  const recording = timedRecording(txt);
+  if (!(bpm > 0)) return { lines: [], notes: [], recording };
   const gap = (num(head.GAP) || 0) / 1000;
   const relative = /^y/i.test(head.RELATIVE ?? "");
   const beat = 60 / (bpm * 4);
@@ -85,7 +91,7 @@ export function parseUltrastar(txt: string): UsFile {
     .filter((s) => s.kind === "normal" || s.kind === "golden")
     .map((s) => ({ start: s.start, end: s.end, midi: s.midi }))
     .sort((a, b) => a.start - b.start);
-  return { lines, notes };
+  return { lines, notes, recording };
 }
 
 /** Lyric lines (the app's LRC shape), shifted by `offset` seconds. */
@@ -126,7 +132,16 @@ export function toLines(file: UsFile, offset: number): Line[] {
 
 const RANGE = 15; // seconds either way
 
-/** Best shift of `file` onto the extracted melody, or null if unsure. */
+/**
+ * Best shift of `file` onto the extracted melody, or null if unsure.
+ *
+ * The shift with the most of the file's notes on a matching sung pitch wins,
+ * if the voicing agrees: the file's notes must also land on sung audio best
+ * there, whatever the pitch. A melody sung on one or two notes (Pixies'
+ * "Monkey Gone to Heaven") matches its own pitch at many shifts; the share
+ * of matches among the notes that land on singing then favours shifts
+ * that dodge the hard parts, which is why plain counts are used.
+ */
 export function alignToMelody(file: UsFile, ref: RefNote[]): number | null {
   if (ref.length < 20 || file.notes.length < 20) return null;
   // The extracted melody as pitch classes on a 10 ms grid.
@@ -140,32 +155,42 @@ export function alignToMelody(file: UsFile, ref: RefNote[]): number | null {
   // The file's notes sampled every 50 ms.
   const pts: [number, number][] = [];
   for (const n of file.notes) for (let t = n.start; t < n.end; t += 0.05) pts.push([t, n.midi]);
+  /** hit: on a matching sung pitch; voiced: on singing; inside: within the recording so far. */
   const evalAt = (d: number) => {
     let hit = 0;
     let voiced = 0;
+    let inside = 0;
     for (const [t, m] of pts) {
       const k = Math.round((t + d) / RES);
-      if (k < 0 || k >= grid.length || grid[k] < 0) continue;
+      if (k < 0 || k >= grid.length) continue;
+      inside++;
+      if (grid[k] < 0) continue;
       voiced++;
       if (pitchClassDistance(m, grid[k]) <= 1) hit++;
     }
-    return { hit, voiced };
+    return { d, hit, voiced, inside };
   };
-  const coarse: { d: number; hit: number; voiced: number }[] = [];
-  for (let d = -RANGE; d <= RANGE; d += 0.05) coarse.push({ d, ...evalAt(d) });
-  const maxVoiced = Math.max(...coarse.map((c) => c.voiced));
-  if (maxVoiced < 200) return null; // under ~10 s of overlap: wait for more melody
-  const ok = coarse.filter((c) => c.voiced >= maxVoiced * 0.5);
-  const ratio = (c: { hit: number; voiced: number }) => c.hit / Math.max(1, c.voiced);
-  ok.sort((a, b) => ratio(b) - ratio(a));
-  const best = ok[0];
-  const median = ratio(ok[Math.floor(ok.length / 2)]);
-  // By chance about a quarter of the samples match; demand a clear winner.
-  if (ratio(best) < 0.42 || ratio(best) - median < 0.15) return null;
+  type Eval = ReturnType<typeof evalAt>;
+  const coarse: Eval[] = [];
+  for (let d = -RANGE; d <= RANGE; d += 0.05) coarse.push(evalAt(d));
+  // Shifts that keep most of the file within the melody heard so far.
+  const maxInside = Math.max(...coarse.map((c) => c.inside));
+  const ok = coarse.filter((c) => c.inside >= maxInside * 0.5);
+  const byHit = [...ok].sort((a, b) => b.hit - a.hit);
+  const best = byHit[0];
+  if (!best || best.voiced < 200) return null; // under ~10 s of overlap: wait for more melody
+  const cover = (c: Eval) => c.voiced / Math.max(1, c.inside);
+  const bestCover = ok.reduce((a, c) => (cover(c) > cover(a) ? c : a));
+  // Pitch and voicing must point to the same place…
+  if (Math.abs(best.d - bestCover.d) > 0.3) return null;
+  // …the pitch must mostly match there (by chance about a quarter does)…
+  if (best.hit / best.voiced < 0.42) return null;
+  // …and clearly better than a typical shift.
+  if (best.hit < byHit[Math.floor(byHit.length / 2)].hit * 1.25) return null;
   let refined = best;
   for (let d = best.d - 0.05; d <= best.d + 0.05; d += 0.01) {
-    const c = { d, ...evalAt(d) };
-    if (ratio(c) > ratio(refined)) refined = c;
+    const c = evalAt(d);
+    if (c.hit > refined.hit) refined = c;
   }
   return refined.d;
 }
@@ -242,6 +267,19 @@ function realign() {
   const song = st().song;
   const u = song?.ultrastar;
   if (!song || !u || !ultra.file) return;
+  // Playing the very recording the file was timed to: no shift needed.
+  if (ultra.file.recording && song.sourceId === ultra.file.recording) {
+    if (u.alignedBy !== "recording" || u.offset !== 0) {
+      st().patchSong({ ultrastar: { ...u, offset: 0, alignedBy: "recording" } });
+      apply();
+    }
+    return;
+  }
+  if (u.alignedBy === "recording") {
+    // Another recording now (see the subscription below): start over.
+    st().patchSong({ ultrastar: { ...u, offset: 0, alignedBy: "none" } });
+    return realign();
+  }
   if (u.alignedBy === "melody" && reference.complete) return;
   const tempo = song.info?.tempo ?? 1;
   const semis = song.info?.semitones ?? 0;
@@ -318,5 +356,13 @@ useStore.subscribe((s, prev) => {
   const a = s.song;
   const b = prev.song;
   if (!a || !a.ultrastar) return;
+  // A recording was chosen (or changed in the Song tab): what lined the file
+  // up with the previous one doesn't hold for this one.
+  if (a.sourceId !== b?.sourceId && a.meta.id === b?.meta.id) {
+    if (b?.sourceId && a.ultrastar.alignedBy !== "none") st().patchSong({ ultrastar: { ...a.ultrastar, offset: 0, alignedBy: "none" } });
+    realign();
+    apply();
+    return;
+  }
   if (a.userOffset !== b?.userOffset || a.info?.tempo !== b?.info?.tempo || a.info?.semitones !== b?.info?.semitones) updateMelody();
 });

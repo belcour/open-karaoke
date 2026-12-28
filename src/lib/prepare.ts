@@ -10,7 +10,7 @@
  */
 import { api, errorText, onStemsError, onStemsProgress, onStemsReady, type SongMeta } from "./api";
 import { libraryEntry, saveToLibrary } from "./library";
-import { rankOriginals, type Ranked } from "./sources";
+import { rankOriginals, timedRecording, type Ranked } from "./sources";
 import { useStore } from "./store";
 
 const st = () => useStore.getState();
@@ -32,9 +32,24 @@ const onMainPage = () => idleView(st().view);
 export async function searchOriginals(meta: SongMeta): Promise<Ranked[] | null> {
   const settle = <T,>(p: Promise<T>) => p.catch(() => null);
   const q = `${meta.artist} ${meta.title.replace(/\s*[([].*?[)\]]/g, "")}`;
-  const [official, plain] = await Promise.all([settle(api.ytSearch(`${q} official audio`, 8)), settle(api.ytSearch(`${q} audio`, 6))]);
+  const [official, plain, timed] = await Promise.all([settle(api.ytSearch(`${q} official audio`, 8)), settle(api.ytSearch(`${q} audio`, 6)), usdbRecording(meta)]);
   if (!official && !plain) return null;
-  return rankOriginals([...(official ?? []), ...(plain ?? [])], meta);
+  const found = [...(official ?? []), ...(plain ?? [])];
+  // The recording the UltraStar file is timed to plays in sync with it:
+  // look it up when the searches missed it.
+  if (timed && !found.some((v) => v.id === timed)) {
+    const v = (await settle(api.ytSearch(timed, 1)))?.find((v) => v.id === timed);
+    if (v) found.push(v);
+  }
+  return rankOriginals(found, meta, timed);
+}
+
+/** The YouTube recording of the song's UltraStar file (with a USDB account), if it names one. */
+async function usdbRecording(meta: SongMeta): Promise<string | null> {
+  const account = await api.usdbAccount().catch(() => null);
+  if (!account) return null;
+  const song = await api.usdbFind(meta).catch(() => null);
+  return song ? timedRecording(song.txt) : null;
 }
 
 /** Download a recording, sharing any download of it already under way. */

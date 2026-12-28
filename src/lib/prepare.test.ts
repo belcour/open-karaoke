@@ -27,6 +27,7 @@ beforeEach(() => {
     stems_cached: () => [],
     yt_download: ({ id }) => `C:/cache/${id}.m4a`,
     yt_search: () => [],
+    usdb_account: () => null,
     stems_prepare: () => true,
   };
   mockIPC((cmd, args) => {

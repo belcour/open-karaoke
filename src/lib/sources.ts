@@ -23,11 +23,29 @@ function hasAny(text: string, words: string[]) {
 
 // Versions that are not the song as recorded.
 const ALTERED = ["slowed", "sped up", "speed up", "nightcore", "8d", "reverb", "remix", "bass boosted", "lofi", "lo fi", "mashup", "1 hour", "loop", "tiktok", "chipmunk"];
-const PERFORMED = ["cover", "live", "piano", "guitar", "acoustic", "orchestra", "violin", "cello", "ukulele", "drum", "tutorial", "lesson", "how to", "reaction", "music box", "marimba", "8 bit", "8bit"];
+const PERFORMED = [
+  "cover", "live", "piano", "guitar", "acoustic", "orchestra", "violin", "cello", "ukulele", "drum", "tutorial", "lesson", "how to", "reaction", "music box", "marimba", "8 bit", "8bit",
+];
+/** Other recordings by the artist themselves (whole words: "demo" isn't "demons"). */
+const OTHER_TAKES = ["session", "sessions", "bbc", "peel", "radio", "demo", "unplugged", "rehearsal", "concert", "in studio", "mtv"];
+const hasWord = (t: string, w: string) => ` ${t} `.includes(` ${w} `);
+
+/**
+ * The YouTube recording an UltraStar file is timed to, from its
+ * `#VIDEO:a=…,v=…` tag (USDB Syncer's format: `a` is the audio, `v` the
+ * video, which is also the audio when there is no `a`).
+ */
+export function timedRecording(txt: string): string | null {
+  const tag = txt.match(/^#VIDEO:(.*)$/im)?.[1] ?? "";
+  const field = (k: string) => tag.match(new RegExp(`(?:^|,)\\s*${k}=([\\w-]{11})(?:,|\\s*$)`))?.[1] ?? null;
+  return field("a") ?? field("v");
+}
 
 export interface Ranked {
   video: Video;
   score: number;
+  /** The recording the song's UltraStar file is timed to. */
+  timed?: boolean;
 }
 
 function common(v: Video, song: SongMeta) {
@@ -37,8 +55,16 @@ function common(v: Video, song: SongMeta) {
   const matched = words.filter((w) => t.includes(w)).length / Math.max(1, words.length);
   let score = matched * 40;
   if (hasAny(t, norm(song.artist).split(" ").filter((w) => w.length > 2))) score += 10;
+  // The artist's own channel, or YouTube's "Artist - Topic" album upload.
+  const channel = norm(v.channel ?? "");
+  const artist = norm(song.artist).replace(/ /g, "");
+  if (artist.length > 2 && (channel.replace(/ /g, "").includes(artist) || / topic$|vevo$/.test(channel))) score += 15;
   for (const w of ALTERED) if (t.includes(w) && !songTitle.includes(w)) score -= 60;
   for (const w of PERFORMED) if (t.includes(w) && !songTitle.includes(w)) score -= 35;
+  // Not when the word is the song's or artist's own ("Radio Ga Ga", Radiohead).
+  const own = `${songTitle} ${norm(song.artist)}`;
+  // Another take is as wrong as a remix for timed lyrics: below any album upload.
+  for (const w of OTHER_TAKES) if (hasWord(t, w) && !own.includes(w)) score -= 60;
   if (v.duration && song.duration > 0) {
     const d = Math.abs(v.duration - song.duration);
     score -= d < 4 ? 0 : d < 15 ? (d - 4) * 1.5 : d < 40 ? 16 + (d - 15) * 2 : 80;
@@ -47,9 +73,14 @@ function common(v: Video, song: SongMeta) {
   return { t, score };
 }
 
-export function rankOriginals(videos: Video[], song: SongMeta): Ranked[] {
+/**
+ * Best recordings first. `timed`: the recording the song's UltraStar file
+ * was timed to (if any): it goes first, so the file plays in sync.
+ */
+export function rankOriginals(videos: Video[], song: SongMeta, timed: string | null = null): Ranked[] {
   return dedupe(videos)
     .map((video) => {
+      if (video.id === timed) return { video, score: 1000, timed: true };
       let { t, score } = common(video, song);
       if (t.includes("official audio")) score += 25;
       else if (t.includes("official")) score += 10;

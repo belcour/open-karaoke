@@ -254,6 +254,7 @@ export function MixPanel() {
 
 const signed = (s: number) => `${s >= 0 ? "+" : ""}${s.toFixed(2)} s`;
 const ALIGNED: Record<UltraState["alignedBy"], (offset: number) => string> = {
+  recording: () => "Timed to this very recording: the file's own timing is used.",
   melody: (o) => `Lined up with the sung melody (${signed(o)}).`,
   lyrics: (o) => `Lined up with the LRCLIB lyrics for now (${signed(o)}); refined once the vocals are separated.`,
   none: () => "Using the file's own timing until the vocals are separated.",

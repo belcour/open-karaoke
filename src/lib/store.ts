@@ -45,8 +45,8 @@ export interface UltraState {
   title: string;
   /** Seconds added to the file's timing to line it up with this recording. */
   offset: number;
-  /** How `offset` was found. */
-  alignedBy: "melody" | "lyrics" | "none";
+  /** How `offset` was found. "recording": this is the recording the file was timed to. */
+  alignedBy: "recording" | "melody" | "lyrics" | "none";
   /** false = the user prefers the LRCLIB lyrics and extracted melody. */
   enabled: boolean;
 }
