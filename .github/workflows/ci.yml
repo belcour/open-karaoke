@@ -1,7 +1,8 @@
 name: Tests
 
 # On every push and pull request: frontend type check and tests, the Rust
-# tests, and a macOS build check (the CoreML GPU code only compiles there).
+# tests on Linux and Windows, and a macOS build check (the CoreML GPU code
+# only compiles there).
 on:
   push:
     branches: ["**"]
@@ -40,7 +41,21 @@ jobs:
           - name: macOS check
             platform: macos-latest
             run: cargo check --lib --examples
+          # Windows: the DirectML backend, the DirectML.dll the installer
+          # ships (copied by build.rs), and the real Credential Manager
+          # (the only CI machine with a keychain; it uses a throwaway entry).
+          # Hosted runners have no GPU: the GPU code is compiled, not run.
+          - name: Windows tests
+            platform: windows-latest
+            run: |
+              cargo test --lib
+              cargo test --lib -- --ignored system_keychain
+              test -f gen/redist/DirectML.dll || { echo "build.rs did not copy DirectML.dll for the installer"; exit 1; }
     runs-on: ${{ matrix.platform }}
+    defaults:
+      run:
+        # The same commands everywhere (Git Bash on Windows).
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: Linux dependencies

@@ -242,7 +242,7 @@ npm test                       # frontend: lyrics parsers, team battle rules, so
 cd src-tauri && cargo test     # audio engine and DSP
 ```
 
-Frontend tests sit next to the code (`src/lib/*.test.ts`) and run without the Rust side: commands are answered by a fake backend (`@tauri-apps/api/mocks`). Both suites run on every push (`.github/workflows/ci.yml`).
+Frontend tests sit next to the code (`src/lib/*.test.ts`) and run without the Rust side: commands are answered by a fake backend (`@tauri-apps/api/mocks`). Both suites run on every push (`.github/workflows/ci.yml`): the Rust tests on Linux and Windows, plus a macOS build check.
 
 Diagnostic tools for microphones, melody tracking and AI separation:
 
