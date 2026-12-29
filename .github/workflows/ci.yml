@@ -2,7 +2,7 @@ name: Tests
 
 # On every push and pull request: frontend type check and tests, the Rust
 # tests on Linux and Windows, and a macOS build check (the CoreML GPU code
-# only compiles there).
+# only compiles there; optional while GitHub is short of Mac runners).
 on:
   push:
     branches: ["**"]
@@ -36,18 +36,23 @@ jobs:
           - name: Linux tests
             platform: ubuntu-24.04
             run: cargo test --lib
-          # Both Mac builds: Intel (no AI separation: ONNX Runtime has no
-          # Intel Mac build) and Apple Silicon, cross-checked for the CoreML
-          # backend that Windows and Linux builds leave out. Checked from an
-          # Intel runner: GitHub's Apple Silicon runners are often too busy
-          # to take the job at all ("not acquired by Runner"). `cargo check`
-          # doesn't link, so the arm64 runtime it fetches is never run.
+          # Both Mac builds: Apple Silicon (the CoreML backend, which Windows
+          # and Linux builds leave out) and Intel, cross-checked (no AI
+          # separation there: ONNX Runtime has no Intel Mac build). It can't
+          # run anywhere but on a Mac: Tauri's macOS crates compile
+          # Objective-C with Apple's SDK.
+          #
+          # Optional: since November 2026 GitHub often has no Mac runner at
+          # all for public repositories (Apple Silicon and Intel alike), and
+          # cancels the job after 15 minutes ("not acquired by Runner"). It
+          # doesn't fail the run then; look at it when it did get a Mac.
           - name: macOS check
-            platform: macos-15-intel
-            targets: aarch64-apple-darwin
+            platform: macos-latest
+            targets: x86_64-apple-darwin
+            optional: true
             run: |
               cargo check --lib --examples
-              cargo check --lib --examples --target aarch64-apple-darwin
+              cargo check --lib --examples --target x86_64-apple-darwin
           # Windows: the DirectML backend, the DirectML.dll the installer
           # ships (copied by build.rs), and the real Credential Manager
           # (the only CI machine with a keychain; it uses a throwaway entry).
@@ -59,6 +64,7 @@ jobs:
               cargo test --lib -- --ignored system_keychain
               test -f gen/redist/DirectML.dll || { echo "build.rs did not copy DirectML.dll for the installer"; exit 1; }
     runs-on: ${{ matrix.platform }}
+    continue-on-error: ${{ matrix.optional || false }}
     defaults:
       run:
         # The same commands everywhere (Git Bash on Windows).
