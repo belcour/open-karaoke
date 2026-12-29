@@ -95,6 +95,7 @@ describe("team battle", () => {
       songsPlayed: [],
       deck: [],
       deckRestarted: false,
+      pool: { kind: "history" },
     });
     useStore.setState({ history: songs("a", "b", "c", "d", "e") });
     const t = useTeams.getState();
@@ -152,6 +153,55 @@ describe("team battle", () => {
   it("calls equal scores a tie", () => {
     expect(round(61.2, 60.8).result?.winner).toBe("tie");
     expect(useTeams.getState().points).toEqual({ blue: 0, red: 0 });
+  });
+
+  it("plays a playlist top to bottom, unless shuffled", () => {
+    const ready = (id: string) => ({ key: id, title: id, artist: null, duration: 200, recording: null, status: "ready" as const, meta: song(`p${id}`) });
+    const checking = (id: string) => ({ key: id, title: id, artist: null, duration: 200, recording: null, status: "checking" as const });
+    const pool = { kind: "playlist" as const, source: "youtube" as const, id: "PLtest", title: "Party", owner: "", thumbnail: null };
+    useTeams.getState().setPool({ ...pool, songs: [ready("1"), checking("2"), ready("3"), ready("4")] });
+    expect(round(50, 40).song.id).toBe("p1");
+    // Track 2 is checked meanwhile: it comes at its place, before 3.
+    useTeams.getState().updatePoolSong("2", { status: "ready", meta: song("p2") });
+    expect(round(50, 40).song.id).toBe("p2");
+    useTeams.getState().setShuffle(true);
+    expect(useTeams.getState().pool).toMatchObject({ shuffle: true });
+    const rest = new Set([round(50, 40).song.id, round(50, 40).song.id]);
+    expect(rest).toEqual(new Set(["p3", "p4"]));
+  });
+
+  it("puts a song whose round was left back at its place in the playlist", () => {
+    // 1 was left before the end (not played), 2 was sung: 1 comes back first.
+    const { deck } = dealDeck({ songs: songs("1", "2", "3"), deck: ["3"], played: ["2"], lastSongId: "1", ordered: true });
+    expect(deck.map((m) => m.id)).toEqual(["1", "3"]);
+  });
+
+  it("plays a playlist's ready songs only, once a playlist is picked", () => {
+    const ready = (id: string) => ({ key: id, title: id, artist: null, duration: 200, recording: null, status: "ready" as const, meta: song(`p${id}`) });
+    useTeams.getState().setPool({
+      kind: "playlist",
+      source: "youtube",
+      id: "PLtest",
+      title: "Party",
+      owner: "me",
+      thumbnail: null,
+      songs: [ready("1"), ready("2"), { key: "3", title: "3", artist: null, duration: 200, recording: null, status: "checking" }],
+    });
+    const played = new Set([round(50, 40).song.id, round(50, 40).song.id]);
+    expect(played).toEqual(new Set(["p1", "p2"]));
+    // A track checked meanwhile joins the play order.
+    useTeams.getState().updatePoolSong("3", { status: "ready", meta: song("p3") });
+    expect(useTeams.getState().upcoming()?.id).toBe("p3");
+  });
+
+  it("says why a playlist battle can't start yet", () => {
+    useStore.setState({ history: [] });
+    const toast = vi.fn();
+    useStore.setState({ toast });
+    useTeams.getState().setPool({ kind: "playlist", source: "youtube", id: "PLtest", title: "Party", owner: "", thumbnail: null, songs: [{ key: "1", title: "1", artist: null, duration: 200, recording: null, status: "checking" }] });
+    useTeams.getState().launchRound();
+    expect(useTeams.getState().game).toBeNull();
+    expect(toast.mock.calls[0][0]).toMatch(/still being checked/);
   });
 
   it("keeps the play order across restarts (it is saved)", () => {

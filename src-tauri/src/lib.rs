@@ -321,8 +321,8 @@ fn spawn_gpu_check(dirs: &Dirs, accel: Accel) {
 // ------------------------------------------------------------- catalogue --
 
 #[tauri::command]
-async fn search_songs(query: String) -> Res<Vec<meta::SongMeta>> {
-    meta::search_songs(query.trim()).await
+async fn search_songs(query: String, catalogue: Option<meta::Catalogue>) -> Res<Vec<meta::SongMeta>> {
+    meta::search_songs(query.trim(), catalogue).await
 }
 
 #[tauri::command]
@@ -388,6 +388,34 @@ async fn usdb_find(state: State<'_, AppState>, artist: String, title: String, re
 #[tauri::command]
 async fn yt_search(state: State<'_, AppState>, query: String, limit: u32) -> Res<Vec<youtube::Video>> {
     youtube::search(&state.dirs.tools, &query, limit).await
+}
+
+#[tauri::command]
+async fn yt_playlist_search(state: State<'_, AppState>, query: String, limit: u32) -> Res<Vec<youtube::PlaylistInfo>> {
+    youtube::playlist_search(&state.dirs.tools, &query, limit).await
+}
+
+#[tauri::command]
+async fn yt_playlist(state: State<'_, AppState>, id: String) -> Res<youtube::Playlist> {
+    youtube::playlist(&state.dirs.tools, &id, youtube::account(&state.dirs.data)).await
+}
+
+/// The browser whose YouTube sign-in is used for playlists, if any.
+#[tauri::command]
+fn yt_account(state: State<'_, AppState>) -> Option<youtube::Browser> {
+    youtube::account(&state.dirs.data)
+}
+
+#[tauri::command]
+fn yt_set_account(state: State<'_, AppState>, browser: Option<youtube::Browser>) -> Res<()> {
+    youtube::set_account(&state.dirs.data, browser)
+}
+
+/// The signed-in user's playlists (`browser`: try one before saving it).
+#[tauri::command]
+async fn yt_my_playlists(state: State<'_, AppState>, browser: Option<youtube::Browser>) -> Res<Vec<youtube::PlaylistInfo>> {
+    let browser = browser.or_else(|| youtube::account(&state.dirs.data)).ok_or("Pick the browser you're signed in to YouTube with first.")?;
+    youtube::my_playlists(&state.dirs.tools, browser).await
 }
 
 #[tauri::command]
@@ -1297,6 +1325,11 @@ pub fn run() {
             secrets_info,
             usdb_find,
             yt_search,
+            yt_playlist_search,
+            yt_playlist,
+            yt_account,
+            yt_set_account,
+            yt_my_playlists,
             yt_download,
             song_separate,
             stems_cached,

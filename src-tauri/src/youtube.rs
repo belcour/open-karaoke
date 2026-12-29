@@ -1,7 +1,7 @@
 //! YouTube search and audio download through yt-dlp.
 
 use crate::tools::{deno_path, ytdlp_path};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -83,6 +83,245 @@ pub async fn search(tools: &Path, query: &str, limit: u32) -> Result<Vec<Video>,
             })
         })
         .collect())
+}
+
+/// A YouTube playlist, as found by a search or opened from a link.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistInfo {
+    pub id: String,
+    pub title: String,
+    pub owner: String,
+    /// Number of videos (not given in search results).
+    pub count: Option<u32>,
+    pub thumbnail: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Playlist {
+    pub info: PlaylistInfo,
+    pub videos: Vec<Video>,
+}
+
+/// Videos read from a playlist at most (mixes never end).
+const PLAYLIST_MAX: u32 = 200;
+
+/// Playlist ids: PL…, OL…, RD… (mixes), UU… (uploads)… letters, digits, - and _.
+/// Also "LL" (Liked videos) and "WL" (Watch later), with a YouTube account.
+pub fn valid_playlist_id(id: &str) -> bool {
+    id == "LL" || id == "WL" || ((10..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+}
+
+// ------------------------------------------------------------- account --
+
+/// The browser whose YouTube sign-in opens the user's own (private)
+/// playlists. yt-dlp reads its cookies each time; the app never stores
+/// them, and only playlists are read signed in (downloads stay signed out).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Browser {
+    Firefox,
+    Chrome,
+    Edge,
+    Brave,
+    Safari,
+}
+
+impl Browser {
+    fn arg(self) -> &'static str {
+        match self {
+            Browser::Firefox => "firefox",
+            Browser::Chrome => "chrome",
+            Browser::Edge => "edge",
+            Browser::Brave => "brave",
+            Browser::Safari => "safari",
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Browser::Firefox => "Firefox",
+            Browser::Chrome => "Chrome",
+            Browser::Edge => "Edge",
+            Browser::Brave => "Brave",
+            Browser::Safari => "Safari",
+        }
+    }
+}
+
+/// The account setting, in the app data folder.
+const ACCOUNT_FILE: &str = "youtube-account.json";
+
+#[derive(Serialize, Deserialize, Default)]
+struct AccountFile {
+    browser: Option<Browser>,
+}
+
+pub fn account(data: &Path) -> Option<Browser> {
+    std::fs::read(data.join(ACCOUNT_FILE)).ok().and_then(|b| serde_json::from_slice::<AccountFile>(&b).ok()).and_then(|a| a.browser)
+}
+
+pub fn set_account(data: &Path, browser: Option<Browser>) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(&AccountFile { browser }).map_err(|e| e.to_string())?;
+    std::fs::write(data.join(ACCOUNT_FILE), json).map_err(|e| e.to_string())
+}
+
+/// A clear message for the ways reading a browser's sign-in fails.
+fn account_error(stderr: &str, browser: Browser) -> Option<String> {
+    let b = browser.name();
+    if stderr.contains("Failed to decrypt with DPAPI") {
+        Some(format!("{b} encrypts its cookies on Windows so that other apps can't read them. Use Firefox instead: sign in to YouTube there, then pick Firefox."))
+    } else if stderr.contains("Could not copy") && stderr.contains("cookie database") {
+        Some(format!("{b} is open and keeps its cookies locked. Close {b} and try again, or use Firefox."))
+    } else if stderr.contains("could not find") && stderr.contains("cookies database") {
+        Some(format!("{b} isn't set up for this user on this computer (no browser profile found)."))
+    } else if stderr.contains("401") || stderr.contains("Unauthorized") || stderr.contains("requires authentication") || stderr.contains("login required") {
+        Some(format!("YouTube doesn't see you signed in in {b}. Sign in to YouTube in {b}, then try again."))
+    } else if stderr.contains("Operation not permitted") && browser == Browser::Safari {
+        Some("macOS keeps Safari's cookies private: give Open Karaoke Full Disk Access in System Settings, or use Firefox.".into())
+    } else {
+        None
+    }
+}
+
+/// The signed-in user's playlists (with Liked videos and Watch later).
+pub async fn my_playlists(tools: &Path, browser: Browser) -> Result<Vec<PlaylistInfo>, String> {
+    let out = command(tools)
+        .args(["--flat-playlist", "--dump-single-json", "--skip-download"])
+        .args(["--cookies-from-browser", browser.arg()])
+        .arg("https://www.youtube.com/feed/playlists")
+        .output()
+        .await
+        .map_err(|e| format!("Could not run yt-dlp: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(account_error(&err, browser).unwrap_or_else(|| friendly_error(&err)));
+    }
+    let json: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    let mut list: Vec<PlaylistInfo> = json["entries"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| {
+            let id = e["id"].as_str()?;
+            if !valid_playlist_id(id) || id.len() == 11 {
+                return None;
+            }
+            Some(PlaylistInfo {
+                id: id.to_string(),
+                title: e["title"].as_str().unwrap_or_default().to_string(),
+                owner: e["channel"].as_str().or(e["uploader"].as_str()).unwrap_or_default().to_string(),
+                count: e["playlist_count"].as_u64().map(|n| n as u32),
+                thumbnail: best_thumbnail(e),
+            })
+        })
+        .collect();
+    // Liked videos and Watch later after the user's own playlists.
+    list.sort_by_key(|p| p.id == "LL" || p.id == "WL");
+    Ok(list)
+}
+
+fn best_thumbnail(v: &Value) -> Option<String> {
+    v["thumbnails"].as_array()?.iter().filter_map(|t| t["url"].as_str()).next_back().map(str::to_string)
+}
+
+/// Search YouTube for playlists.
+pub async fn playlist_search(tools: &Path, query: &str, limit: u32) -> Result<Vec<PlaylistInfo>, String> {
+    // YouTube's own search page with its "Playlists" filter (sp=EgIQAw==).
+    let mut url = reqwest::Url::parse("https://www.youtube.com/results").expect("static url");
+    url.query_pairs_mut().append_pair("search_query", query).append_pair("sp", "EgIQAw==");
+    let out = command(tools)
+        .args(["--flat-playlist", "--dump-single-json", "--skip-download"])
+        .args(["--playlist-end", &limit.clamp(1, 30).to_string()])
+        .arg(url.as_str())
+        .output()
+        .await
+        .map_err(|e| format!("Could not run yt-dlp: {e}"))?;
+    if !out.status.success() {
+        return Err(friendly_error(&String::from_utf8_lossy(&out.stderr)));
+    }
+    let json: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    Ok(json["entries"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| {
+            let id = e["id"].as_str()?;
+            if !valid_playlist_id(id) || id.len() == 11 {
+                return None; // a video or channel slipped in
+            }
+            Some(PlaylistInfo {
+                id: id.to_string(),
+                title: e["title"].as_str().unwrap_or_default().to_string(),
+                owner: e["channel"].as_str().or(e["uploader"].as_str()).unwrap_or_default().to_string(),
+                count: e["playlist_count"].as_u64().map(|n| n as u32),
+                thumbnail: best_thumbnail(e),
+            })
+        })
+        .collect())
+}
+
+/// A playlist's videos (the first [`PLAYLIST_MAX`]). With `account`, opened
+/// signed in, so the user's private playlists open too.
+pub async fn playlist(tools: &Path, id: &str, account: Option<Browser>) -> Result<Playlist, String> {
+    if !valid_playlist_id(id) {
+        return Err("That isn't a YouTube playlist link.".into());
+    }
+    let mut cmd = command(tools);
+    cmd.args(["--flat-playlist", "--dump-single-json", "--skip-download"]).args(["--playlist-end", &PLAYLIST_MAX.to_string()]);
+    if let Some(b) = account {
+        cmd.args(["--cookies-from-browser", b.arg()]);
+    }
+    let out = cmd
+        .arg(format!("https://www.youtube.com/playlist?list={id}"))
+        .output()
+        .await
+        .map_err(|e| format!("Could not run yt-dlp: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        if let Some(msg) = account.and_then(|b| account_error(&err, b)) {
+            return Err(msg);
+        }
+        if err.contains("does not exist") || err.contains("private") || err.contains("401") {
+            return Err(match account {
+                Some(b) => format!("This playlist doesn't exist, or it is private and not one of the {} account's.", b.name()),
+                None => "This playlist doesn't exist or is private. If it's yours, pick your browser under YouTube account to open it.".into(),
+            });
+        }
+        return Err(friendly_error(&err));
+    }
+    let json: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    let videos: Vec<Video> = json["entries"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| {
+            let vid = e["id"].as_str()?;
+            let title = e["title"].as_str().unwrap_or_default();
+            // Deleted and private videos stay in playlists as placeholders.
+            if vid.len() != 11 || title.is_empty() || title == "[Deleted video]" || title == "[Private video]" {
+                return None;
+            }
+            Some(Video {
+                id: vid.to_string(),
+                title: title.to_string(),
+                channel: e["channel"].as_str().or(e["uploader"].as_str()).unwrap_or_default().to_string(),
+                duration: e["duration"].as_f64(),
+                views: e["view_count"].as_u64(),
+            })
+        })
+        .collect();
+    let info = PlaylistInfo {
+        id: id.to_string(),
+        title: json["title"].as_str().unwrap_or("YouTube playlist").to_string(),
+        owner: json["channel"].as_str().or(json["uploader"].as_str()).unwrap_or_default().to_string(),
+        count: Some(videos.len() as u32),
+        thumbnail: best_thumbnail(&json),
+    };
+    Ok(Playlist { info, videos })
 }
 
 fn cached(cache: &Path, id: &str) -> Option<PathBuf> {
@@ -184,5 +423,33 @@ pub fn prune_cache(cache: &Path, max_bytes: u64) {
         if std::fs::remove_file(&path).is_ok() {
             total -= len;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{account_error, valid_playlist_id, Browser};
+
+    #[test]
+    fn account_errors() {
+        let dpapi = "ERROR: Failed to decrypt with DPAPI. See  https://github.com/yt-dlp/yt-dlp/issues/10927  for more info";
+        assert!(account_error(dpapi, Browser::Chrome).unwrap().contains("Use Firefox"));
+        let locked = "ERROR: Could not copy Chrome cookie database. See  https://github.com/yt-dlp/yt-dlp/issues/7271  for more info";
+        assert!(account_error(locked, Browser::Edge).unwrap().starts_with("Edge is open"));
+        let signed_out = "ERROR: [youtube:tab] playlists: Unable to download API page: HTTP Error 401: Unauthorized";
+        assert!(account_error(signed_out, Browser::Firefox).unwrap().contains("signed in in Firefox"));
+        assert_eq!(account_error("ERROR: something else", Browser::Firefox), None);
+    }
+
+    #[test]
+    fn playlist_ids() {
+        assert!(valid_playlist_id("LL") && valid_playlist_id("WL"));
+        assert!(!valid_playlist_id("XX"));
+        assert!(valid_playlist_id("PLpRfiUwzA41BvosYGpHXvX3EDI9YUb5JV"));
+        assert!(valid_playlist_id("OLAK5uy_kBx7wVhrQ6NWW1nlNJLs6Bmc9Q8zUC4ig"));
+        assert!(!valid_playlist_id("short"));
+        assert!(!valid_playlist_id("PLabc&list=x--y"));
+        assert!(!valid_playlist_id("--flat-playlist evil"));
+        assert!(!valid_playlist_id(&"P".repeat(65)));
     }
 }

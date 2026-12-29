@@ -69,32 +69,29 @@ function Card({ m, instant = false, onRemove }: { m: SongMeta; instant?: boolean
   );
 }
 
-/** Team battle: a random blue singer vs a random red singer on a random recent song. */
+/** Team battle: a random blue singer vs a random red singer, on songs picked in the next window. */
 function LaunchCard() {
   const players = useTeams((s) => s.players);
   const points = useTeams((s) => s.points);
-  const launchRound = useTeams((s) => s.launchRound);
   const allNext = useTeams((s) => cycleComplete(s));
-  const hasHistory = useStore((s) => s.history.length > 0);
-  const teamsReady = players.blue.length > 0 && players.red.length > 0;
-  const ready = teamsReady && hasHistory;
-  const hint = !teamsReady
+  const pool = useTeams((s) => s.pool);
+  const ready = players.blue.length > 0 && players.red.length > 0;
+  const songs = pool.kind === "playlist" ? `songs from “${pool.title}”` : "songs from “Sung recently” or a playlist";
+  const hint = !ready
     ? "Add players to the blue and red teams to start a battle."
-    : !hasHistory
-      ? "Sing a song first: rounds pick a random song from “Sung recently”."
-      : allNext
-        ? `Everyone has had a turn: All Along comes right after the next duel, with both whole teams singing together for ${ROUND_POINTS.all} points.`
-        : `${players.blue.length} blue vs ${players.red.length} red. A random singer from each team on a random recent song.`;
+    : allNext
+      ? `Everyone has had a turn: All Along comes right after the next duel, with both whole teams singing together for ${ROUND_POINTS.all} points.`
+      : `${players.blue.length} blue vs ${players.red.length} red. A random singer from each team, on ${songs}.`;
   return (
-    <button className="lab-cta launch" onClick={() => (ready ? launchRound() : useStore.setState({ view: "teams" }))}>
+    <button className="lab-cta launch" onClick={() => useStore.setState(ready ? { battleSetupOpen: true } : { view: "teams" })}>
       <div className="lab-cta-icon">
         <Dice />
       </div>
       <div>
-        <b>Launch karaoke</b>
+        <b>Launch team karaoke</b>
         <span>{hint}</span>
       </div>
-      {teamsReady && (
+      {ready && (
         <span className="launch-score" title="Team points">
           <i className="blue">{points.blue}</i>
           <i className="red">{points.red}</i>

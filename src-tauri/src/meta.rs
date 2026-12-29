@@ -19,7 +19,20 @@ pub struct SongMeta {
     pub explicit: bool,
 }
 
-pub async fn search_songs(query: &str) -> Result<Vec<SongMeta>, String> {
+/// Which catalogue to search: both (iTunes, else Deezer) when not given.
+#[derive(serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Catalogue {
+    Itunes,
+    Deezer,
+}
+
+pub async fn search_songs(query: &str, only: Option<Catalogue>) -> Result<Vec<SongMeta>, String> {
+    match only {
+        Some(Catalogue::Itunes) => return itunes(query).await,
+        Some(Catalogue::Deezer) => return deezer(query).await,
+        None => {}
+    }
     match itunes(query).await {
         Ok(v) if !v.is_empty() => Ok(v),
         first => match deezer(query).await {

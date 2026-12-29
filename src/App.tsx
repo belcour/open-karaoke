@@ -5,9 +5,11 @@ import { closeSong, listenForSeparation } from "./lib/loader";
 import { listenForMelody } from "./lib/melody";
 import { startPreparing } from "./lib/prepare";
 import { startLookahead } from "./lib/teams";
+import { resumeBattleSongs } from "./lib/battleSongs";
 import { handleTick, useStore } from "./lib/store";
 import { Back, Expand, Mic, Panel, Settings as SettingsIcon, Users } from "./components/Icons";
 import { Teams } from "./components/Teams";
+import { BattleSetup } from "./components/BattleSetup";
 import { Search } from "./components/Search";
 import { openAudio, Settings } from "./components/Settings";
 import { Setup } from "./components/Setup";
@@ -190,6 +192,7 @@ export default function App() {
     const stopSeparation = listenForSeparation();
     const stopPreparing = startPreparing();
     const stopLookahead = startLookahead();
+    resumeBattleSongs();
     const stopMelody = listenForMelody();
     const dl = onDownloadProgress((p) => {
       const song = useStore.getState().song;
@@ -219,6 +222,7 @@ export default function App() {
       {view === "lab" && <VoiceLab />}
       {view === "teams" && <Teams />}
       <Settings />
+      <BattleSetup />
       <Toasts />
     </div>
   );

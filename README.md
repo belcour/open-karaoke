@@ -156,17 +156,19 @@ If both teams end up on the same mic (for example a single one-channel microphon
 Click **Teams** on the main page for a party game: **blue team vs red team**.
 
 1. **Add players** to each team (names are remembered between sessions).
-2. Press **Launch karaoke.** Each round draws one singer per team and the next song of a shuffled play order made from *Sung recently* (only songs with lyrics). Blue sings on the blue mic, red on the red mic.
+2. Press **Launch team karaoke** and pick the songs: *Sung recently*, or a **playlist**. Each round draws one singer per team and the next song of the play order (only songs with lyrics): shuffled for *Sung recently*; a playlist plays from the top, unless you switch **Shuffle** on. Blue sings on the blue mic, red on the red mic.
 3. A **countdown** shows the match-up while the song loads (longer if it still has to be separated), then the song starts by itself.
 4. At the end, the **duel card** shows both scores. The best score wins **1 point** for their team (equal scores are a tie). After 5 seconds the next round starts automatically.
 
-**Fair turns.** Each team sings from its own shuffled queue, so everyone sings once before anyone sings twice, and a new cycle never opens with whoever closed the last one. Songs aren't repeated within a competition until every recent song has been sung.
+**Playlists.** Search YouTube playlists or paste a playlist link (YouTube or YouTube Music); Deezer, Spotify and Local Files are coming. **My playlists** lists your own YouTube playlists, private ones too, plus Liked videos and Watch later. It uses the YouTube sign-in of a browser on your computer, picked under **Audio setup → Playlists** (yt-dlp reads it when a playlist is opened, the app doesn't keep it, and songs are still downloaded signed out). On Windows use Firefox: Chrome, Edge and Brave encrypt their sign-in so that other apps can't read it. Karaoke playlists work too: each video title ("Roxanne - The Police | Karaoke Version | KaraFun") is matched to the original song in the catalogue, and its lyrics are looked up. This runs in the background, a few songs a minute (the catalogue limits searches), and the battle can start as soon as one song is ready; the others join the play order as they are checked. Results are remembered, so a playlist opened again is ready at once. The playlist's own video is used as the recording when it has vocals; karaoke (instrumental) videos are not, since the vocals are needed for scoring.
+
+**Fair turns.** Each team sings from its own shuffled queue, so everyone sings once before anyone sings twice, and a new cycle never opens with whoever closed the last one. Songs aren't repeated within a competition until every song of the list has been sung.
 
 **The next song is ready.** Because the play order is dealt in advance, the next round's song is downloaded and separated while the current round is sung, so the next round starts straight away. To leave the CPU to the singers, this uses the GPU when there is one, or only 2 CPU threads otherwise, and it waits until the song being sung is fully separated. A song that can't be prepared (no recording found, download failed) is skipped.
 
 **All Along.** Once every player of both teams has had their turn, the next round is **All Along**: each *whole team* sings together on its mic, for **3 points**. Then a fresh cycle of solo turns begins. A battle never opens with All Along; it comes right after the next duel.
 
-The Teams page shows each team's points, who has already had their turn, how far the cycle is from All Along, and how many recent songs are still unsung. **Reset points** starts a fresh competition.
+The Teams page shows each team's points, who has already had their turn, how far the cycle is from All Along, and how many songs of the list are still unsung. **Reset points** starts a fresh competition.
 
 ### ⌨️ Keyboard shortcuts
 | Key | Action | | Key | Action |
@@ -261,6 +263,8 @@ src/                    React + TypeScript UI
   components/           Stage, Lyrics, PitchGraph, VoiceLab, Panels, Search, Teams, …
   lib/                  API bindings, store, LRC parser, source ranking, presets
   lib/teams.ts          team battle: players, turn order, song play order, rounds, All Along, points
+  lib/playlists.ts      playlist sources (YouTube, …) and matching tracks to songs
+  lib/battleSongs.ts    a battle's song list: background check of playlist tracks
   lib/melody.ts         melody in use and per-singer scoring
   lib/ultrastar.ts      UltraStar file parsing and alignment
   lib/romanize.ts       phonetic lyrics
@@ -360,7 +364,8 @@ In `Music/Open Karaoke` inside your home folder. The folder button in the Voice 
 - [x] Team battle party mode
 - [x] GPU acceleration for separation (DirectML on Windows, CoreML on Apple Silicon)
 - [ ] GPU separation on Linux
-- [ ] Playlists and a party queue
+- [x] YouTube playlists for team battles
+- [ ] Deezer, Spotify and local-file playlists; a party queue
 - [ ] Interface translations
 - [ ] Signed and notarized builds
 

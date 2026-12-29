@@ -51,17 +51,28 @@ export function lyricsKnown(songId: string): boolean {
  * songs are checked first: LRCLIB, then USDB when an account is set up.
  * Resolves to the lyrics found, or null after telling the user why not.
  */
+async function findLyrics(meta: SongMeta) {
+  const [lrc, ultra] = await Promise.all([
+    api.getLyrics(meta).catch(() => null),
+    api
+      .usdbAccount()
+      .then((a) => (a ? api.usdbFind(meta) : null))
+      .catch(() => null),
+  ]);
+  return { lrc, ok: hasText(lrc) || !!ultra };
+}
+
+/** Whether a song can be sung (for playlists): "offline" when LRCLIB couldn't be reached. */
+export async function lyricsStatus(meta: SongMeta): Promise<"ok" | "none" | "offline"> {
+  const { lrc, ok } = await findLyrics(meta);
+  return ok ? "ok" : lrc === null ? "offline" : "none";
+}
+
 async function checkLyrics(meta: SongMeta): Promise<{ lyrics: Lyrics } | null> {
   useStore.setState({ checkingSong: meta.id });
   try {
-    const [lrc, ultra] = await Promise.all([
-      api.getLyrics(meta).catch(() => null),
-      api
-        .usdbAccount()
-        .then((a) => (a ? api.usdbFind(meta) : null))
-        .catch(() => null),
-    ]);
-    if (hasText(lrc) || ultra) return { lyrics: lrc ?? { synced: null, plain: null, instrumental: false } };
+    const { lrc, ok } = await findLyrics(meta);
+    if (ok) return { lyrics: lrc ?? { synced: null, plain: null, instrumental: false } };
     const why = lrc?.instrumental
       ? "it's listed as an instrumental"
       : lrc === null

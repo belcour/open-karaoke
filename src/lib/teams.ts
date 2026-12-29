@@ -1,7 +1,8 @@
 /**
  * Team karaoke: a blue and a red team. Each round draws one singer per team
  * (blue sings on the blue SingStar mic, red on the red one) on a random song
- * from "Sung recently". Singers come from a shuffled queue per team, so
+ * from the battle's song list: "Sung recently", or a playlist (see
+ * playlists.ts and battleSongs.ts). Singers come from a shuffled queue per team, so
  * everyone sings once before anyone sings twice. The best score wins the
  * round and a point for their team.
  *
@@ -17,6 +18,7 @@ import { create } from "zustand";
 import { api, onSeparateDone, onStemsError, onStemsReady, type AudioStatus, type SongMeta } from "./api";
 import { lyricsKnown, openSong } from "./loader";
 import { playerScore } from "./melody";
+import { poolSongs, type PoolSong, type SongPool } from "./playlists";
 import { prepareAhead, prepareFailed } from "./prepare";
 import { useStore } from "./store";
 
@@ -60,6 +62,8 @@ interface Saved {
   deck: string[];
   /** The deck was dealt again after every song had been sung: say so at the next round. */
   deckRestarted: boolean;
+  /** Where the songs come from. */
+  pool: SongPool;
 }
 
 /**
@@ -98,6 +102,14 @@ interface TeamsStore extends Saved {
   addPlayer: (team: Team, name: string) => boolean;
   removePlayer: (team: Team, name: string) => void;
   resetPoints: () => void;
+  /** Use these songs from now on (a new play order is dealt). */
+  setPool: (pool: SongPool) => void;
+  /** Play the playlist in random order (else top to bottom); a new order is dealt. */
+  setShuffle: (on: boolean) => void;
+  /** A playlist track was checked. */
+  updatePoolSong: (key: string, patch: Partial<PoolSong>) => void;
+  /** The songs rounds can use now. */
+  songs: () => SongMeta[];
   /** The song the next round will use (dealing the deck if needed). */
   upcoming: () => SongMeta | null;
   launchRound: () => void;
@@ -116,6 +128,7 @@ const EMPTY: Saved = {
   songsPlayed: [],
   deck: [],
   deckRestarted: false,
+  pool: { kind: "history" },
 };
 
 function load(): Saved {
@@ -150,6 +163,8 @@ export interface DealInput {
   current?: string | null;
   /** The last song a round used: not first in a fresh deal. */
   lastSongId: string | null;
+  /** Keep `songs`' order (a playlist played top to bottom) instead of shuffling. */
+  ordered?: boolean;
 }
 
 /**
@@ -158,20 +173,27 @@ export interface DealInput {
  * place, and once it runs out every song is dealt again (avoiding the one
  * just sung first). `restarted`: it was dealt again after songs had been
  * played, so the competition's played list starts over.
+ *
+ * `ordered`: the same, in the songs' own order. Songs checked late, or
+ * whose round was left before the end, come at their place in the list.
  */
-export function dealDeck({ songs, deck: saved, played: playedIds, current, lastSongId }: DealInput, rng: Rng = Math.random): { deck: SongMeta[]; restarted: boolean } {
+export function dealDeck({ songs, deck: saved, played: playedIds, current, lastSongId, ordered = false }: DealInput, rng: Rng = Math.random): { deck: SongMeta[]; restarted: boolean } {
   const byId = new Map(songs.map((m) => [m.id, m]));
   const played = new Set(playedIds);
   const deck = saved.map((id) => byId.get(id)).filter((m): m is SongMeta => !!m && m.id !== current);
   const known = new Set(deck.map((m) => m.id));
   for (const m of songs) {
     if (known.has(m.id) || played.has(m.id) || m.id === current) continue;
-    deck.splice(Math.floor(rng() * (deck.length + 1)), 0, m);
+    deck.splice(ordered ? deck.length : Math.floor(rng() * (deck.length + 1)), 0, m);
     known.add(m.id);
+  }
+  if (ordered) {
+    const place = new Map(songs.map((m, i) => [m.id, i]));
+    deck.sort((a, b) => place.get(a.id)! - place.get(b.id)!);
   }
   let restarted = false;
   if (!deck.length && songs.length) {
-    deck.push(...shuffle(songs.filter((m) => m.id !== current), rng));
+    deck.push(...(ordered ? songs.filter((m) => m.id !== current) : shuffle(songs.filter((m) => m.id !== current), rng)));
     if (!deck.length) deck.push(...songs); // a single song: it comes back
     if (deck.length > 1 && deck[0].id === lastSongId) [deck[0], deck[1]] = [deck[1], deck[0]];
     restarted = played.size > 0;
@@ -182,9 +204,9 @@ export function dealDeck({ songs, deck: saved, played: playedIds, current, lastS
 export const useTeams = create<TeamsStore>((set, get) => {
   const save = (patch: Partial<Saved>) => {
     set(patch);
-    const { players, points, queue, last, lastSongId, sung, songsPlayed, deck, deckRestarted } = get();
+    const { players, points, queue, last, lastSongId, sung, songsPlayed, deck, deckRestarted, pool } = get();
     try {
-      localStorage.setItem(KEY, JSON.stringify({ players, points, queue, last, lastSongId, sung, songsPlayed, deck, deckRestarted }));
+      localStorage.setItem(KEY, JSON.stringify({ players, points, queue, last, lastSongId, sung, songsPlayed, deck, deckRestarted, pool }));
     } catch {
       /* storage unavailable */
     }
@@ -204,13 +226,15 @@ export const useTeams = create<TeamsStore>((set, get) => {
     return name;
   };
 
-  /** Songs a round can use: in "Sung recently", with lyrics, and preparable. */
-  const singable = () => useStore.getState().history.filter((h) => lyricsKnown(h.id) && !prepareFailed(h.id));
+  /** Songs a round can use: from the song list, with lyrics, and preparable. */
+  const singable = () => poolSongs(get().pool, useStore.getState().history, lyricsKnown).filter((m) => !prepareFailed(m.id));
 
   /** The play order (see `dealDeck`), saved when it changes. */
   const deal = (): SongMeta[] => {
     const { deck: saved, songsPlayed, lastSongId, game } = get();
-    const { deck, restarted } = dealDeck({ songs: singable(), deck: saved, played: songsPlayed, current: game?.song.id, lastSongId });
+    const { pool } = get();
+    const ordered = pool.kind === "playlist" && !pool.shuffle;
+    const { deck, restarted } = dealDeck({ songs: singable(), deck: saved, played: songsPlayed, current: game?.song.id, lastSongId, ordered });
     const ids = deck.map((m) => m.id);
     if (restarted) save({ deck: ids, songsPlayed: [], deckRestarted: true });
     else if (ids.join() !== saved.join()) save({ deck: ids });
@@ -222,6 +246,21 @@ export const useTeams = create<TeamsStore>((set, get) => {
     game: null,
 
     upcoming: () => deal()[0] ?? null,
+
+    songs: singable,
+
+    setPool: (pool) => save({ pool, deck: [] }),
+
+    setShuffle: (on) => {
+      const { pool } = get();
+      if (pool.kind === "playlist") save({ pool: { ...pool, shuffle: on }, deck: [] });
+    },
+
+    updatePoolSong: (key, patch) => {
+      const { pool } = get();
+      if (pool.kind !== "playlist") return;
+      save({ pool: { ...pool, songs: pool.songs.map((s) => (s.key === key ? { ...s, ...patch } : s)) } });
+    },
 
     addPlayer: (team, raw) => {
       const name = raw.trim().slice(0, 32);
@@ -259,14 +298,23 @@ export const useTeams = create<TeamsStore>((set, get) => {
         app.toast("Add at least one player to each team first.", "error");
         return;
       }
-      if (!app.history.length) {
+      const { pool } = get();
+      if (pool.kind === "history" && !app.history.length) {
         app.toast("Sing a song first: rounds pick from “Sung recently”.", "error");
         return;
       }
       // The next song in play order (only songs with lyrics can be sung).
       const song = deal()[0];
       if (!song) {
-        app.toast("None of the songs in “Sung recently” has lyrics yet.", "error");
+        const checking = pool.kind === "playlist" && pool.songs.some((s) => s.status === "checking");
+        app.toast(
+          pool.kind === "history"
+            ? "None of the songs in “Sung recently” has lyrics yet."
+            : checking
+              ? "No song of the playlist is ready yet: they are still being checked."
+              : "None of the playlist's songs could be found with lyrics. Pick another playlist.",
+          "error"
+        );
         return;
       }
       save({ deck: get().deck.filter((id) => id !== song.id) });

@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useStore } from "../lib/store";
 import { lyricsKnown } from "../lib/loader";
+import { poolSongs } from "../lib/playlists";
 import { cycleComplete, ROUND_POINTS, teamMicProblem, TEAMS, useTeams, type Team } from "../lib/teams";
 import { isSingStar } from "./Settings";
 
@@ -68,16 +69,16 @@ function TeamColumn({ team }: { team: Team }) {
 
 export function Teams() {
   const resetPoints = useTeams((s) => s.resetPoints);
-  const launchRound = useTeams((s) => s.launchRound);
   const ready = useTeams((s) => s.players.blue.length > 0 && s.players.red.length > 0);
   const allNext = useTeams((s) => cycleComplete(s));
   const songsPlayed = useTeams((s) => s.songsPlayed);
+  const pool = useTeams((s) => s.pool);
   const historyList = useStore((s) => s.history);
-  const singable = historyList.filter((h) => lyricsKnown(h.id));
+  const singable = useMemo(() => poolSongs(pool, historyList, lyricsKnown), [pool, historyList]);
   const songsLeft = singable.length ? singable.filter((h) => !songsPlayed.includes(h.id)).length : null;
+  const from = pool.kind === "playlist" ? `“${pool.title}”` : "“Sung recently”";
   const total = useTeams((s) => s.players.blue.length + s.players.red.length);
   const done = useTeams((s) => TEAMS.reduce((n, t) => n + s.players[t].filter((p) => s.sung[t].includes(p)).length, 0));
-  const history = useStore((s) => s.history.length);
   const audio = useStore((s) => s.audio);
   const micProblem = teamMicProblem(audio);
   const set = useStore((s) => s.set);
@@ -88,7 +89,7 @@ export function Teams() {
         Team <em>battle</em>
       </h1>
       <p className="teams-sub">
-        Each round picks one singer per team and a random song from “Sung recently”. Blue sings on the blue mic, red on the red one. Everybody sings once
+        Each round picks one singer per team and a random song from “Sung recently” or a playlist you choose. Blue sings on the blue mic, red on the red one. Everybody sings once
         before anyone sings again, and the best score wins a point for their team.
       </p>
       {micProblem && (
@@ -123,8 +124,8 @@ export function Teams() {
           {songsLeft !== null && (
             <div className="cycle-songs">
               {songsLeft > 0
-                ? `${songsLeft} ${songsLeft === 1 ? "song" : "songs"} from “Sung recently” not sung yet in this competition.`
-                : "Every recent song has been sung in this competition: the next round starts over."}
+                ? `${songsLeft} ${songsLeft === 1 ? "song" : "songs"} from ${from} not sung yet in this competition.`
+                : `Every song from ${from} has been sung in this competition: the next round starts over.`}
             </div>
           )}
         </div>
@@ -138,8 +139,8 @@ export function Teams() {
         <button className="btn" onClick={resetPoints}>
           Reset points
         </button>
-        <button className="btn primary" disabled={!ready || !history} onClick={launchRound} title={!history ? "Sing a song first" : undefined}>
-          Launch karaoke
+        <button className="btn primary" disabled={!ready} onClick={() => set({ battleSetupOpen: true })} title={!ready ? "Add players to both teams first" : undefined}>
+          Launch team karaoke
         </button>
       </div>
     </div>

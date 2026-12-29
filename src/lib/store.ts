@@ -120,6 +120,8 @@ interface Store {
   tab: Tab;
   sidebar: boolean;
   settingsOpen: boolean;
+  /** The "Launch team karaoke" window: where the battle's songs come from. */
+  battleSetupOpen: boolean;
   lastRecording: string | null;
   /** Voice Lab transport, mirrored from ticks. */
   lab: { state: number; pos: number; len: number };
@@ -204,6 +206,7 @@ export const useStore = create<Store>((set, get) => ({
   // The Tune / Voice / Mix / Song panel starts collapsed; the panel button opens it.
   sidebar: false,
   settingsOpen: false,
+  battleSetupOpen: false,
   lastRecording: null,
   lab: { state: 0, pos: 0, len: 0 },
   myPresets: loadList<MyPreset>(MY_PRESETS_KEY),

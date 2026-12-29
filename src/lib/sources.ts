@@ -76,12 +76,16 @@ function common(v: Video, song: SongMeta) {
 /**
  * Best recordings first. `timed`: the recording the song's UltraStar file
  * was timed to (if any): it goes first, so the file plays in sync.
+ * `suggested`: one the user picked (their playlist's video): a bonus.
  */
-export function rankOriginals(videos: Video[], song: SongMeta, timed: string | null = null): Ranked[] {
+export function rankOriginals(videos: Video[], song: SongMeta, timed: string | null = null, suggested: string | null = null): Ranked[] {
   return dedupe(videos)
     .map((video) => {
       if (video.id === timed) return { video, score: 1000, timed: true };
       let { t, score } = common(video, song);
+      // The video from the user's playlist: preferred, unless it's the
+      // wrong kind (a karaoke version has no vocals to separate).
+      if (video.id === suggested) score += 15;
       if (t.includes("official audio")) score += 25;
       else if (t.includes("official")) score += 10;
       if (t.includes("audio")) score += 5;

@@ -8,7 +8,7 @@
  * prepared while the current round is sung, on a few CPU threads, so the
  * next round starts at once.
  */
-import { api, errorText, onStemsError, onStemsProgress, onStemsReady, type SongMeta } from "./api";
+import { api, errorText, onStemsError, onStemsProgress, onStemsReady, type SongMeta, type Video } from "./api";
 import { libraryEntry, saveToLibrary } from "./library";
 import { rankOriginals, timedRecording, type Ranked } from "./sources";
 import { useStore } from "./store";
@@ -34,14 +34,23 @@ export async function searchOriginals(meta: SongMeta): Promise<Ranked[] | null> 
   const q = `${meta.artist} ${meta.title.replace(/\s*[([].*?[)\]]/g, "")}`;
   const [official, plain, timed] = await Promise.all([settle(api.ytSearch(`${q} official audio`, 8)), settle(api.ytSearch(`${q} audio`, 6)), usdbRecording(meta)]);
   if (!official && !plain) return null;
-  const found = [...(official ?? []), ...(plain ?? [])];
+  const suggested = suggestions.get(meta.id) ?? null;
+  const found = [...(official ?? []), ...(plain ?? []), ...(suggested ? [suggested] : [])];
   // The recording the UltraStar file is timed to plays in sync with it:
   // look it up when the searches missed it.
   if (timed && !found.some((v) => v.id === timed)) {
     const v = (await settle(api.ytSearch(timed, 1)))?.find((v) => v.id === timed);
     if (v) found.push(v);
   }
-  return rankOriginals(found, meta, timed);
+  return rankOriginals(found, meta, timed, suggested?.id ?? null);
+}
+
+/** Recordings that came with a song (its video in a playlist), by song id. */
+const suggestions = new Map<string, Video>();
+
+/** Offer `video` as a recording of the song when its recordings are searched. */
+export function suggestRecording(songId: string, video: Video | null | undefined) {
+  if (video) suggestions.set(songId, video);
 }
 
 /** The YouTube recording of the song's UltraStar file (with a USDB account), if it names one. */

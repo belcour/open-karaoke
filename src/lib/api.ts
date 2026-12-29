@@ -33,6 +33,23 @@ export interface Video {
   views: number | null;
 }
 
+export interface YtPlaylistInfo {
+  id: string;
+  title: string;
+  owner: string;
+  /** Number of videos; not given in search results. */
+  count: number | null;
+  thumbnail: string | null;
+}
+
+export interface YtPlaylist {
+  info: YtPlaylistInfo;
+  videos: Video[];
+}
+
+/** The browser whose YouTube sign-in opens the user's private playlists. */
+export type YtBrowser = "firefox" | "chrome" | "edge" | "brave" | "safari";
+
 export interface KeyEstimate {
   tonic: number;
   minor: boolean;
@@ -192,7 +209,8 @@ export interface Tick {
 export const api = {
   toolsStatus: () => invoke<ToolStatus>("tools_status"),
   toolsInstall: () => invoke<ToolStatus>("tools_install"),
-  searchSongs: (query: string) => invoke<SongMeta[]>("search_songs", { query }),
+  /** iTunes, else Deezer; or only `catalogue`. */
+  searchSongs: (query: string, catalogue: "itunes" | "deezer" | null = null) => invoke<SongMeta[]>("search_songs", { query, catalogue }),
   getLyrics: (m: SongMeta) =>
     invoke<Lyrics>("get_lyrics", { artist: m.artist, title: m.title, album: m.album, duration: m.duration }),
   usdbAccount: () => invoke<string | null>("usdb_account"),
@@ -202,6 +220,12 @@ export const api = {
   usdbFind: (m: SongMeta, refresh = false) => invoke<UsdbSong | null>("usdb_find", { artist: m.artist, title: m.title, refresh }),
   ytSearch: (query: string, limit = 10) => invoke<Video[]>("yt_search", { query, limit }),
   ytDownload: (id: string) => invoke<string>("yt_download", { id }),
+  ytPlaylistSearch: (query: string, limit = 12) => invoke<YtPlaylistInfo[]>("yt_playlist_search", { query, limit }),
+  ytPlaylist: (id: string) => invoke<YtPlaylist>("yt_playlist", { id }),
+  ytAccount: () => invoke<YtBrowser | null>("yt_account"),
+  ytSetAccount: (browser: YtBrowser | null) => invoke<void>("yt_set_account", { browser }),
+  /** The signed-in user's playlists; `browser` tries one before it is saved. */
+  ytMyPlaylists: (browser: YtBrowser | null = null) => invoke<YtPlaylistInfo[]>("yt_my_playlists", { browser }),
   songSeparate: (path: string, id: string, job: number) => invoke<SongInfo>("song_separate", { path, id, job }),
   stemsCached: (ids: string[]) => invoke<string[]>("stems_cached", { ids }),
   /** Separate into the cache only. false = already cached; rejects with "busy". */
