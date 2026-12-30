@@ -2591,3 +2591,11 @@ button.link {
 .pool-account > label:first-child {
   margin-top: 0;
 }
+
+.help.how-to {
+  padding-left: 18px;
+  margin: 6px 0 0;
+}
+.help.how-to li {
+  margin: 2px 0;
+}

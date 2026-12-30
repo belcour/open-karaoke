@@ -34,6 +34,8 @@ export interface PlaylistTrack {
   duration: number | null;
   /** A recording that comes with the playlist (YouTube: the video itself). */
   recording: Video | null;
+  /** The song itself, when the source is a music catalogue (Deezer): no search needed. */
+  known?: SongMeta | null;
 }
 
 export interface PlaylistSource {
@@ -48,6 +50,8 @@ export interface PlaylistSource {
   search(query: string): Promise<PlaylistInfo[]>;
   /** The user's own playlists, private ones too (needs their account). */
   mine?(): Promise<PlaylistInfo[]>;
+  /** Whether the account `mine` needs is set up. */
+  signedIn?(): Promise<boolean>;
   open(id: string): Promise<{ info: PlaylistInfo; tracks: PlaylistTrack[] }>;
 }
 
@@ -71,11 +75,43 @@ const youtube: PlaylistSource = {
   parseLink: youtubePlaylistId,
   search: async (query) => (await api.ytPlaylistSearch(query)).map((p) => ({ source: "youtube" as const, ...p })),
   mine: async () => (await api.ytMyPlaylists()).map((p) => ({ source: "youtube" as const, ...p })),
+  signedIn: async () => !!(await api.ytAccount()),
   open: async (id) => {
     const p = await api.ytPlaylist(id);
     return {
       info: { source: "youtube", ...p.info },
       tracks: p.videos.map((v) => ({ key: v.id, title: v.title, artist: null, duration: v.duration, recording: v })),
+    };
+  },
+};
+
+/**
+ * Deezer playlist links ("deezer.com/fr/playlist/908622995"), shared links
+ * (link.deezer.com/s/…, opened by the backend), or a bare playlist id.
+ */
+export function deezerPlaylistId(text: string): string | null {
+  const t = text.trim();
+  const fromUrl = /^https?:\/\/(?:www\.)?deezer\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?playlist\/(\d{1,20})(?!\d)/i.exec(t)?.[1];
+  if (fromUrl) return fromUrl;
+  if (/^https:\/\/(link\.deezer\.com|deezer\.page\.link)\/\S+$/i.test(t)) return t;
+  // A bare number long enough not to be a search ("1999").
+  return /^\d{6,20}$/.test(t) ? t : null;
+}
+
+const deezer: PlaylistSource = {
+  id: "deezer",
+  name: "Deezer",
+  ready: true,
+  placeholder: "Search Deezer playlists, or paste a playlist link",
+  parseLink: deezerPlaylistId,
+  search: async (query) => (await api.deezerPlaylistSearch(query)).map((p) => ({ source: "deezer" as const, ...p })),
+  mine: async () => (await api.deezerMyPlaylists()).map((p) => ({ source: "deezer" as const, ...p })),
+  signedIn: async () => !!(await api.deezerAccount()),
+  open: async (id) => {
+    const p = await api.deezerPlaylist(id);
+    return {
+      info: { source: "deezer", ...p.info },
+      tracks: p.tracks.map((m) => ({ key: m.id, title: m.title, artist: m.artist, duration: m.duration || null, recording: null, known: m })),
     };
   },
 };
@@ -90,7 +126,7 @@ const soon = (id: SourceId, name: string): PlaylistSource => ({
   open: () => Promise.reject(new Error(`${name} isn't supported yet.`)),
 });
 
-export const SOURCES: PlaylistSource[] = [youtube, soon("deezer", "Deezer"), soon("spotify", "Spotify"), soon("local", "Local Files")];
+export const SOURCES: PlaylistSource[] = [youtube, deezer, soon("spotify", "Spotify"), soon("local", "Local Files")];
 
 export const sourceById = (id: SourceId) => SOURCES.find((s) => s.id === id)!;
 
@@ -305,19 +341,22 @@ export type LyricsCheck = (meta: SongMeta) => Promise<"ok" | "none" | "offline">
 export async function checkTrack(source: SourceId, track: PlaylistTrack, lyrics: LyricsCheck): Promise<Pick<PoolSong, "status" | "meta">> {
   const hit = cachedTrack(source, track.key);
   if (hit) return { status: hit.status, meta: hit.meta };
-  const query = catalogueQuery(track);
-  let found: SongMeta[];
-  try {
-    found = await catalogue(query);
-  } catch {
-    return { status: "error" };
-  }
-  let meta = bestMatch(found, track);
-  // iTunes sometimes only has remixes and live takes of a song (Lady Gaga's
-  // "Poker Face"): Deezer may have the original.
-  if (!meta || otherVersion(meta, track)) {
-    const more = await api.searchSongs(query, "deezer").catch(() => []);
-    meta = bestMatch([...found, ...more], track);
+  let meta = track.known ?? null;
+  if (!meta) {
+    const query = catalogueQuery(track);
+    let found: SongMeta[];
+    try {
+      found = await catalogue(query);
+    } catch {
+      return { status: "error" };
+    }
+    meta = bestMatch(found, track);
+    // iTunes sometimes only has remixes and live takes of a song (Lady
+    // Gaga's "Poker Face"): Deezer may have the original.
+    if (!meta || otherVersion(meta, track)) {
+      const more = await api.searchSongs(query, "deezer").catch(() => []);
+      meta = bestMatch([...found, ...more], track);
+    }
   }
   if (!meta) {
     writeCache(`${source}:${track.key}`, { status: "not-found", at: Date.now() });

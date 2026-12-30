@@ -34,6 +34,11 @@ beforeEach(() => {
           video("aaaaaaaaaaa", "It Must Have Been Love - Roxette | Karaoke Version | KaraFun"), // listed twice
         ],
       };
+    if (cmd === "deezer_playlist")
+      return {
+        info: { id: "1109890291", title: "Party", owner: "Someone", count: 2, thumbnail: null },
+        tracks: [{ ...meta("Daft Punk", "One More Time"), id: "deezer:3135553" }, { ...meta("Lit", "My Own Worst Enemy"), id: "deezer:1" }],
+      };
     if (cmd === "search_songs") {
       const q = (args as { query: string }).query.toLowerCase();
       return CATALOGUE.filter((m) => q.includes(m.title.toLowerCase()));
@@ -59,6 +64,15 @@ it("opens a playlist and checks its tracks in the background", async () => {
   expect(pool).toMatchObject({ title: "80s party", owner: "Someone" });
   expect(pool.songs.map((s) => s.status)).toEqual(["ready", "ready", "no-lyrics", "not-found"]);
   expect(useTeams.getState().songs().map((m) => m.title)).toEqual(["It Must Have Been Love", "Roxanne"]);
+});
+
+it("opens a Deezer playlist: its tracks are songs already, only lyrics are checked", async () => {
+  await choosePlaylist("deezer", "https://www.deezer.com/fr/playlist/1109890291");
+  const pool = await checked();
+  expect(pool).toMatchObject({ source: "deezer", id: "1109890291", title: "Party" });
+  expect(pool.songs.map((s) => s.status)).toEqual(["ready", "no-lyrics"]); // Lit has no lyrics here
+  expect(useTeams.getState().songs().map((m) => m.id)).toEqual(["deezer:3135553"]);
+  expect(commands).not.toContain("search_songs");
 });
 
 it("is ready at once the second time (results are kept)", async () => {

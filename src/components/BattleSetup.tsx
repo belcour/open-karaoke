@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, errorText } from "../lib/api";
+import { errorText } from "../lib/api";
 import { chooseHistory, choosePlaylist, retryFailed } from "../lib/battleSongs";
 import { lyricsKnown } from "../lib/loader";
 import { poolSongs, SOURCES, sourceById, type PlaylistInfo, type PoolSong, type SourceId, type TrackStatus } from "../lib/playlists";
@@ -7,6 +7,7 @@ import { useStore } from "../lib/store";
 import { useTeams } from "../lib/teams";
 import { Toggle } from "./Controls";
 import { Check } from "./Icons";
+import { DeezerAccount } from "./DeezerAccount";
 import { YoutubeAccount } from "./YoutubeAccount";
 
 /** "Sung recently", or one of the playlist sources. */
@@ -158,7 +159,7 @@ function PlaylistPicker({ source: id }: { source: SourceId }) {
     setBusy("mine");
     setError(null);
     try {
-      if (!(await api.ytAccount())) setNeedAccount(true);
+      if (source.signedIn && !(await source.signedIn())) setNeedAccount(true);
       else showMine(await source.mine());
     } catch (e) {
       setError(errorText(e));
@@ -183,7 +184,7 @@ function PlaylistPicker({ source: id }: { source: SourceId }) {
   };
 
   if (!source.ready) {
-    return <p className="help pool-choice">{source.name} playlists are coming soon. For now, pick a YouTube playlist or “Sung recently”.</p>;
+    return <p className="help pool-choice">{source.name} playlists are coming soon. For now, pick a YouTube or Deezer playlist, or “Sung recently”.</p>;
   }
   const inUse = (p: PlaylistInfo) => pool.kind === "playlist" && pool.source === p.source && pool.id === p.id;
 
@@ -209,12 +210,21 @@ function PlaylistPicker({ source: id }: { source: SourceId }) {
       {error && <p className="help err">{error}</p>}
       {needAccount && (
         <div className="pool-account">
-          <YoutubeAccount
-            onPlaylists={(list) => {
-              setError(null);
-              showMine(list.map((p) => ({ source: "youtube" as const, ...p })));
-            }}
-          />
+          {id === "youtube" ? (
+            <YoutubeAccount
+              onPlaylists={(list) => {
+                setError(null);
+                showMine(list.map((p) => ({ source: "youtube" as const, ...p })));
+              }}
+            />
+          ) : id === "deezer" ? (
+            <DeezerAccount
+              onSignedIn={() => {
+                setError(null);
+                void mine();
+              }}
+            />
+          ) : null}
         </div>
       )}
       {mineShown && results && <p className="help">Your playlists, private ones included:</p>}

@@ -160,7 +160,11 @@ Click **Teams** on the main page for a party game: **blue team vs red team**.
 3. A **countdown** shows the match-up while the song loads (longer if it still has to be separated), then the song starts by itself.
 4. At the end, the **duel card** shows both scores. The best score wins **1 point** for their team (equal scores are a tie). After 5 seconds the next round starts automatically.
 
-**Playlists.** Search YouTube playlists or paste a playlist link (YouTube or YouTube Music); Deezer, Spotify and Local Files are coming. **My playlists** lists your own YouTube playlists, private ones too, plus Liked videos and Watch later. It uses the YouTube sign-in of a browser on your computer, picked under **Audio setup → Playlists** (yt-dlp reads it when a playlist is opened, the app doesn't keep it, and songs are still downloaded signed out). On Windows use Firefox: Chrome, Edge and Brave encrypt their sign-in so that other apps can't read it. Karaoke playlists work too: each video title ("Roxanne - The Police | Karaoke Version | KaraFun") is matched to the original song in the catalogue, and its lyrics are looked up. This runs in the background, a few songs a minute (the catalogue limits searches), and the battle can start as soon as one song is ready; the others join the play order as they are checked. Results are remembered, so a playlist opened again is ready at once. The playlist's own video is used as the recording when it has vocals; karaoke (instrumental) videos are not, since the vocals are needed for scoring.
+**Playlists.** Search YouTube or Deezer playlists, or paste a playlist link (YouTube, YouTube Music or Deezer, shared links too); Spotify and Local Files are coming.
+
+*Deezer:* public playlists need no account. For your own playlists (**My playlists**, with Loved tracks) and private ones, sign in under **Audio setup → Playlists** with the `arl` cookie of deezer.com (Deezer offers apps no other sign-in; the window explains how to copy it). It is kept in the system keychain and only sent to deezer.com. Deezer tracks are songs already, so only their lyrics are checked.
+
+*YouTube:* **My playlists** lists your own YouTube playlists, private ones too, plus Liked videos and Watch later. It uses the YouTube sign-in of a browser on your computer, picked under **Audio setup → Playlists** (yt-dlp reads it when a playlist is opened, the app doesn't keep it, and songs are still downloaded signed out). On Windows use Firefox: Chrome, Edge and Brave encrypt their sign-in so that other apps can't read it. Karaoke playlists work too: each video title ("Roxanne - The Police | Karaoke Version | KaraFun") is matched to the original song in the catalogue, and its lyrics are looked up. This runs in the background, a few songs a minute (the catalogue limits searches), and the battle can start as soon as one song is ready; the others join the play order as they are checked. Results are remembered, so a playlist opened again is ready at once. The playlist's own video is used as the recording when it has vocals; karaoke (instrumental) videos are not, since the vocals are needed for scoring.
 
 **Fair turns.** Each team sings from its own shuffled queue, so everyone sings once before anyone sings twice, and a new cycle never opens with whoever closed the last one. Songs aren't repeated within a competition until every song of the list has been sung.
 
@@ -281,7 +285,8 @@ src-tauri/src/
   audio/analysis.rs     key detection, basic vocal remover
   audio/stretch.rs      key/tempo change (Signalsmith Stretch)
   audio/decode.rs       Symphonia decoding + rubato resampling
-  youtube.rs            search & download through yt-dlp
+  youtube.rs            search, playlists & download through yt-dlp
+  deezer.rs             Deezer playlists (deezer.com's own API, optional arl sign-in)
   meta.rs               iTunes/Deezer search, LRCLIB lyrics
   usdb.rs               UltraStar song files from USDB
   secrets.rs            passwords and session cookies in the system keychain
@@ -364,8 +369,8 @@ In `Music/Open Karaoke` inside your home folder. The folder button in the Voice 
 - [x] Team battle party mode
 - [x] GPU acceleration for separation (DirectML on Windows, CoreML on Apple Silicon)
 - [ ] GPU separation on Linux
-- [x] YouTube playlists for team battles
-- [ ] Deezer, Spotify and local-file playlists; a party queue
+- [x] YouTube and Deezer playlists for team battles
+- [ ] Spotify and local-file playlists; a party queue
 - [ ] Interface translations
 - [ ] Signed and notarized builds
 

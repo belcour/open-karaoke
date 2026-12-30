@@ -1,7 +1,7 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SongMeta, Video } from "./api";
-import { bestMatch, cachedTrack, checkTrack, matchScore, otherVersion, pacing, poolSongs, songWords, youtubePlaylistId, type PlaylistTrack, type PoolSong } from "./playlists";
+import { bestMatch, cachedTrack, checkTrack, deezerPlaylistId, matchScore, otherVersion, pacing, poolSongs, songWords, youtubePlaylistId, type PlaylistTrack, type PoolSong } from "./playlists";
 
 const meta = (artist: string, title: string, duration = 240, id = `${artist}-${title}`): SongMeta => ({ id, artist, title, duration, album: "", artwork: null, year: null, explicit: false });
 const yt = (title: string, channel = "KaraFun Karaoke", duration: number | null = 250): PlaylistTrack => ({
@@ -30,6 +30,23 @@ describe("youtubePlaylistId", () => {
   it("leaves search words and video links alone", () => {
     expect(youtubePlaylistId("karaoke party hits")).toBeNull();
     expect(youtubePlaylistId("https://www.youtube.com/watch?v=p1r1DHgYm9Y")).toBeNull();
+  });
+});
+
+describe("deezerPlaylistId", () => {
+  it("reads deezer.com links, with or without a language", () => {
+    expect(deezerPlaylistId("https://www.deezer.com/fr/playlist/1109890291?utm_source=deezer")).toBe("1109890291");
+    expect(deezerPlaylistId("https://www.deezer.com/playlist/53362031")).toBe("53362031");
+    expect(deezerPlaylistId("https://deezer.com/pt-br/playlist/908622995")).toBe("908622995");
+  });
+  it("passes shared links on as they are (the backend follows them)", () => {
+    expect(deezerPlaylistId("https://link.deezer.com/s/31aBcDeFgHiJ")).toBe("https://link.deezer.com/s/31aBcDeFgHiJ");
+  });
+  it("takes long bare numbers as ids, short ones as searches", () => {
+    expect(deezerPlaylistId(" 1109890291 ")).toBe("1109890291");
+    expect(deezerPlaylistId("1999")).toBeNull();
+    expect(deezerPlaylistId("https://www.deezer.com/fr/album/302127")).toBeNull();
+    expect(deezerPlaylistId("https://evil.example/playlist/123456")).toBeNull();
   });
 });
 
@@ -174,6 +191,14 @@ describe("checkTrack", () => {
   it("doesn't ask Deezer when iTunes has the song", async () => {
     await checkTrack("youtube", track, async () => "ok");
     expect(searches).toBe(1);
+  });
+
+  it("takes a Deezer track's song as it is: no catalogue search", async () => {
+    const song = meta("Daft Punk", "One More Time", 320, "deezer:3135553");
+    const known: PlaylistTrack = { key: song.id, title: song.title, artist: song.artist, duration: 320, recording: null, known: song };
+    expect(await checkTrack("deezer", known, async () => "ok")).toEqual({ status: "ready", meta: song });
+    expect(searches).toBe(0);
+    expect((await checkTrack("deezer", { ...known, key: "other", known: meta("X", "Y", 200, "deezer:1") }, async () => "none")).status).toBe("no-lyrics");
   });
 
   it("says when the catalogue doesn't have it", async () => {

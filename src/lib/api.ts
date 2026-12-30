@@ -222,6 +222,14 @@ export const api = {
   ytDownload: (id: string) => invoke<string>("yt_download", { id }),
   ytPlaylistSearch: (query: string, limit = 12) => invoke<YtPlaylistInfo[]>("yt_playlist_search", { query, limit }),
   ytPlaylist: (id: string) => invoke<YtPlaylist>("yt_playlist", { id }),
+  deezerAccount: () => invoke<string | null>("deezer_account"),
+  /** Sign in with the `arl` cookie of a deezer.com session. */
+  deezerSignIn: (arl: string) => invoke<SignedIn>("deezer_sign_in", { arl }),
+  deezerSignOut: () => invoke<void>("deezer_sign_out"),
+  deezerPlaylistSearch: (query: string, limit = 12) => invoke<YtPlaylistInfo[]>("deezer_playlist_search", { query, limit }),
+  /** A playlist (id or shared link), its tracks as songs. */
+  deezerPlaylist: (id: string) => invoke<{ info: YtPlaylistInfo; tracks: SongMeta[] }>("deezer_playlist", { id }),
+  deezerMyPlaylists: () => invoke<YtPlaylistInfo[]>("deezer_my_playlists"),
   ytAccount: () => invoke<YtBrowser | null>("yt_account"),
   ytSetAccount: (browser: YtBrowser | null) => invoke<void>("yt_set_account", { browser }),
   /** The signed-in user's playlists; `browser` tries one before it is saved. */

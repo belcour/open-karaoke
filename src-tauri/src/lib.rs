@@ -1,4 +1,5 @@
 pub mod audio;
+mod deezer;
 mod meta;
 mod secrets;
 mod tools;
@@ -409,6 +410,40 @@ fn yt_account(state: State<'_, AppState>) -> Option<youtube::Browser> {
 #[tauri::command]
 fn yt_set_account(state: State<'_, AppState>, browser: Option<youtube::Browser>) -> Res<()> {
     youtube::set_account(&state.dirs.data, browser)
+}
+
+/// The Deezer account's name, if one is signed in.
+#[tauri::command]
+fn deezer_account(state: State<'_, AppState>) -> Option<String> {
+    deezer::account(&state.dirs.data)
+}
+
+/// Sign in with the `arl` cookie of a deezer.com session.
+#[tauri::command]
+async fn deezer_sign_in(state: State<'_, AppState>, arl: String) -> Res<SignedIn> {
+    let (user, stored) = deezer::sign_in(&state.dirs.data, &arl).await?;
+    Ok(SignedIn { user, stored })
+}
+
+#[tauri::command]
+fn deezer_sign_out(state: State<'_, AppState>) {
+    deezer::forget(&state.dirs.data);
+}
+
+#[tauri::command]
+async fn deezer_playlist_search(state: State<'_, AppState>, query: String, limit: u32) -> Res<Vec<youtube::PlaylistInfo>> {
+    deezer::search(&state.dirs.data, query.trim(), limit).await
+}
+
+/// A Deezer playlist (id or shared link) with its tracks.
+#[tauri::command]
+async fn deezer_playlist(state: State<'_, AppState>, id: String) -> Res<deezer::Playlist> {
+    deezer::playlist(&state.dirs.data, id.trim()).await
+}
+
+#[tauri::command]
+async fn deezer_my_playlists(state: State<'_, AppState>) -> Res<Vec<youtube::PlaylistInfo>> {
+    deezer::my_playlists(&state.dirs.data).await
 }
 
 /// The signed-in user's playlists (`browser`: try one before saving it).
@@ -1330,6 +1365,12 @@ pub fn run() {
             yt_account,
             yt_set_account,
             yt_my_playlists,
+            deezer_account,
+            deezer_sign_in,
+            deezer_sign_out,
+            deezer_playlist_search,
+            deezer_playlist,
+            deezer_my_playlists,
             yt_download,
             song_separate,
             stems_cached,

@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api, errorText, type Accel, type DeviceList, type MicRef, type PlayerMic, type SecretsInfo, type SeparationInfo } from "../lib/api";
 import { syncAllParams, useStore, type AudioPrefs } from "../lib/store";
 import { Select } from "./Controls";
+import { DeezerAccount } from "./DeezerAccount";
 import { YoutubeAccount } from "./YoutubeAccount";
 
 const BUFFERS = [
@@ -387,6 +388,7 @@ export function Settings() {
 
         <Section title="Playlists" hint="For the team karaoke's songs.">
           <YoutubeAccount />
+          <DeezerAccount />
         </Section>
 
         <div className="row" style={{ justifyContent: "flex-end", marginTop: 20 }}>
